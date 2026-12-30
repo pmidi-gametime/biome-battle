@@ -328,28 +328,48 @@ export function createPlainsDiorama(scene) {
     planningOverlay.add(dash);
   }
 
-  // --- Interactive Battle-Draw Brush Cursor Ring ---
+  // --- Interactive Battle-Draw Brush Cursor Ring (conforms smoothly to rolling hills!) ---
   const brushRingGroup = new THREE.Group();
-  const outerRingGeo = new THREE.RingGeometry(0.86, 1.0, 36);
+  const outerRingGeo = new THREE.RingGeometry(0.86, 1.0, 40, 1);
   outerRingGeo.rotateX(-Math.PI / 2);
+  const outerUnitXZ = [];
+  {
+    const p = outerRingGeo.attributes.position;
+    for (let i = 0; i < p.count; i++) outerUnitXZ.push(p.getX(i), p.getZ(i));
+  }
   const outerRingMat = new THREE.MeshBasicMaterial({
     color: TEAMS.A.colorInt,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.86,
     side: THREE.DoubleSide,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
   const outerRing = new THREE.Mesh(outerRingGeo, outerRingMat);
+  outerRing.frustumCulled = false;
 
-  const fillDiscGeo = new THREE.CircleGeometry(0.86, 36);
+  // Multi-ring radial fill disc so large brush circles hug convex hilltops with zero clipping
+  const fillDiscGeo = new THREE.RingGeometry(0.001, 0.86, 40, 4);
   fillDiscGeo.rotateX(-Math.PI / 2);
+  const fillUnitXZ = [];
+  {
+    const p = fillDiscGeo.attributes.position;
+    for (let i = 0; i < p.count; i++) fillUnitXZ.push(p.getX(i), p.getZ(i));
+  }
   const fillDiscMat = new THREE.MeshBasicMaterial({
     color: TEAMS.A.colorInt,
     transparent: true,
     opacity: 0.16,
+    side: THREE.DoubleSide,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
   const fillDisc = new THREE.Mesh(fillDiscGeo, fillDiscMat);
+  fillDisc.frustumCulled = false;
 
   brushRingGroup.add(outerRing, fillDisc);
   brushRingGroup.visible = false;
@@ -366,12 +386,22 @@ export function createPlainsDiorama(scene) {
     }
   }
 
+  function conformBrushGeo(geo, unitXZ, cx, cz, r, yLift) {
+    const p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const wx = cx + unitXZ[i * 2] * r;
+      const wz = cz + unitXZ[i * 2 + 1] * r;
+      p.setXYZ(i, wx, getTerrainHeight(wx, wz) + yLift, wz);
+    }
+    p.needsUpdate = true;
+  }
+
   function updateBrushCursor(visible, x, z, radius, colorInt) {
     brushRingGroup.visible = visible;
     if (!visible) return;
     const r = Math.max(0.55, radius);
-    brushRingGroup.scale.set(r, 1, r);
-    brushRingGroup.position.set(x, getTerrainHeight(x, z) + 0.12, z);
+    conformBrushGeo(outerRingGeo, outerUnitXZ, x, z, r, 0.14);
+    conformBrushGeo(fillDiscGeo, fillUnitXZ, x, z, r, 0.13);
     outerRingMat.color.setHex(colorInt);
     fillDiscMat.color.setHex(colorInt);
   }
