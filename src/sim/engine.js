@@ -1407,8 +1407,8 @@ export class BattleEngine {
       sz,
       tx: tx + (Math.random() - 0.5) * 0.8,
       tz: tz + (Math.random() - 0.5) * 0.8,
-      flightTime: THREE.MathUtils.clamp(dist / 24, 0.28, 0.85),
-      arcHeight: Math.min(3.2, dist * 0.14),
+      flightTime: THREE.MathUtils.clamp(dist / 30, 0.28, 1.05),
+      arcHeight: Math.min(4.6, dist * 0.14),
       onImpact: (ix, iz) => this.detonateSplash(u, ix, iz, u.def.splashRadius, u.def.damage, false),
     });
   }
