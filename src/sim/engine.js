@@ -4041,6 +4041,7 @@ export class BattleEngine {
     if (u.model) {
       if (u.model.parts.baseRing) u.model.parts.baseRing.visible = false;
       if (u.model.parts.panicBadge) u.model.parts.panicBadge.visible = false;
+      if (u.model.parts.hpBarGroup) u.model.parts.hpBarGroup.visible = false;
       if (u.model.parts.fireAura) u.model.parts.fireAura.visible = false;
       if (u.model.parts.muzzleFlash) u.model.parts.muzzleFlash.visible = false;
       if (u.model.parts.infectRing) u.model.parts.infectRing.visible = Boolean(zombieTeam);
@@ -4194,6 +4195,21 @@ export class BattleEngine {
     }
   }
 
+  syncUnitHpBar(u) {
+    const parts = u.model?.parts;
+    if (!parts || !parts.hpBarGroup) return;
+    if (u.alive && u.hp < u.maxHp) {
+      parts.hpBarGroup.visible = true;
+      parts.hpBarGroup.rotation.y = -u.model.root.rotation.y;
+      const pct = Math.max(0.02, u.hp / u.maxHp);
+      const maxW = parts.hpBarMaxW || 2.08;
+      parts.hpBarFill.scale.x = maxW * pct;
+      parts.hpBarFill.position.x = -(1 - pct) * (maxW * 0.5);
+    } else {
+      parts.hpBarGroup.visible = false;
+    }
+  }
+
   animateUnitModel(u, dt) {
     const root = u.model.root;
     const parts = u.model.parts;
@@ -4202,6 +4218,7 @@ export class BattleEngine {
     // Joyful celebratory victory dance for all surviving units after battle ends!
     if (this.finished && u.alive && u.team === this.winner) {
       this.animateVictoryDance(u, baseY, dt);
+      this.syncUnitHpBar(u);
       return;
     }
 
@@ -4216,6 +4233,7 @@ export class BattleEngine {
 
     root.position.set(u.x, baseY + hop, u.z);
     root.rotation.y = u.facing;
+    this.syncUnitHpBar(u);
 
     const dodgeLean =
       u.evadeTimer > 0 && u.type !== 'tank'

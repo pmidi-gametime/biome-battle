@@ -520,7 +520,7 @@ function animate(now) {
   engine.update(simDt);
   director.update(rawDt, engine);
 
-  // Keep Ant Hill & Outpost 3D health bars cleanly facing the broadcast camera
+  // Keep Ant Hill, Outpost & Large-Unit 3D health bars cleanly facing the broadcast camera
   for (const n of engine.nests) {
     if (n.alive && n.model.hpBarGroup.visible) {
       n.model.hpBarGroup.lookAt(camera.position);
@@ -529,6 +529,11 @@ function animate(now) {
   for (const t of engine.terrain) {
     if (t.alive && t.model.hpBarGroup && t.model.hpBarGroup.visible) {
       t.model.hpBarGroup.lookAt(camera.position);
+    }
+  }
+  for (const u of engine.units) {
+    if (u.alive && u.model?.parts.hpBarGroup && u.model.parts.hpBarGroup.visible) {
+      u.model.parts.hpBarGroup.lookAt(camera.position);
     }
   }
 

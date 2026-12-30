@@ -1675,8 +1675,8 @@ export function createUnitModel(type, teamId) {
   panicDot.userData.noShadow = true;
   panicBadge.add(panicStem, panicDot);
   const badgeY =
-    type === 'trex' ? 4.35 : type === 'cyclops' ? 4.15 :
-    type === 'elephant' ? 3.35 :
+    type === 'trex' ? 4.72 : type === 'cyclops' ? 4.52 :
+    type === 'elephant' ? 3.62 :
     type === 'ape' ? 2.65 : type === 'unicorn' ? 2.45 :
     type === 'cat' ? 1.25 : type === 'ant' || type === 'rat' ? 0.92 : 1.95;
   panicBadge.position.y = badgeY;
@@ -1684,6 +1684,38 @@ export function createUnitModel(type, teamId) {
   root.add(panicBadge);
   parts.panicBadge = panicBadge;
   parts.panicBaseY = badgeY;
+
+  // Compact 3D team-colored Health Bar above Large Units (Tank, Cyclops, T-Rex, Elephant) — hidden at 100% HP!
+  if (type === 'tank' || type === 'cyclops' || type === 'trex' || type === 'elephant') {
+    const hpBarGroup = new THREE.Group();
+    const hpBarY =
+      type === 'trex' ? 4.28 :
+      type === 'cyclops' ? 4.08 :
+      type === 'elephant' ? 3.2 : 2.55;
+    hpBarGroup.position.set(0, hpBarY, 0);
+    hpBarGroup.visible = false;
+
+    const hpBg = new THREE.Mesh(
+      GEO.box,
+      new THREE.MeshBasicMaterial({ color: 0x1b202b, transparent: true, opacity: 0.78 })
+    );
+    hpBg.scale.set(2.2, 0.22, 0.08);
+    hpBg.userData.noShadow = true;
+
+    const hpBarMaxW = 2.08;
+    const hpBarFill = new THREE.Mesh(
+      GEO.box,
+      new THREE.MeshBasicMaterial({ color: team.colorInt })
+    );
+    hpBarFill.scale.set(hpBarMaxW, 0.14, 0.1);
+    hpBarFill.userData.noShadow = true;
+
+    hpBarGroup.add(hpBg, hpBarFill);
+    root.add(hpBarGroup);
+    parts.hpBarGroup = hpBarGroup;
+    parts.hpBarFill = hpBarFill;
+    parts.hpBarMaxW = hpBarMaxW;
+  }
 
   // Animated 3D Flame Aura shown when a unit is caught on fire by a Flamethrower!
   const fireAura = new THREE.Group();
