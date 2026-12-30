@@ -1506,7 +1506,11 @@ export class BattleEngine {
     target.hp -= dmg;
     target.hitFlash = 1.0;
 
-    const massFactor = 1 / Math.max(1, target.def.corpseMass * 0.75);
+    // Heavy giants & tanks brace against knockback so titans brawl toe-to-toe instead of getting knockback-locked
+    const massFactor =
+      target.def.corpseMass >= 6
+        ? 0.08
+        : 1 / Math.max(1, target.def.corpseMass * 0.75);
     target.vx += dirX * knockback * massFactor;
     target.vz += dirZ * knockback * massFactor;
 
