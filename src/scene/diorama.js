@@ -10,12 +10,13 @@ export function getTerrainHeight(x, z) {
   const edgeZ = Math.max(0, 1 - Math.pow(Math.abs(z) / (ARENA.HALF_D - 0.5), 4));
   const falloff = Math.min(1, edgeX * edgeZ);
 
-  const h =
+  const raw =
     Math.sin(x * 0.14 + 0.6) * Math.cos(z * 0.16 - 0.3) * 0.42 +
     Math.sin(x * 0.28 - z * 0.21) * 0.18 +
     Math.cos(x * 0.08 + z * 0.09) * 0.22;
 
-  return h * falloff;
+  // Strictly >= 0 everywhere so rolling valleys never dip below the tabletop turf lip
+  return Math.max(0, (raw + 0.82) * 0.54) * falloff;
 }
 
 /**
@@ -91,7 +92,7 @@ export function createPlainsDiorama(scene) {
     pos.setY(i, y);
 
     // Subtle meadow variation + soft sunlit hilltops + faint center dirt path
-    const t = THREE.MathUtils.clamp((y + 0.5) / 1.15, 0, 1);
+    const t = THREE.MathUtils.clamp(y / 0.88, 0, 1);
     if (t < 0.5) {
       tmpColor.lerpColors(cLow, cMid, t * 2);
     } else {
@@ -126,12 +127,12 @@ export function createPlainsDiorama(scene) {
   groundMesh.name = 'plains-ground';
   group.add(groundMesh);
 
-  // --- Tabletop Diorama Layered Base (Turf lip + Earth Strata + Wooden Plinth) ---
+  // --- Tabletop Diorama Layered Base (Turf lip strictly below y=0 + Earth Strata + Wooden Plinth) ---
   const turfLip = new THREE.Mesh(
     new THREE.BoxGeometry(width + 0.35, 0.55, depth + 0.35),
     new THREE.MeshStandardMaterial({ color: 0x6ca94e, roughness: 0.82 })
   );
-  turfLip.position.y = -0.32;
+  turfLip.position.y = -0.35;
   turfLip.receiveShadow = true;
   group.add(turfLip);
 
@@ -290,20 +291,23 @@ export function createPlainsDiorama(scene) {
   function createZoneHighlight(minX, maxX, colorInt) {
     const w = maxX - minX;
     const dZone = (ARENA.HALF_D - ARENA.EDGE_MARGIN) * 2;
-    const geo = new THREE.PlaneGeometry(w, dZone, 24, 18);
+    const geo = new THREE.PlaneGeometry(w, dZone, 40, 32);
     geo.rotateX(-Math.PI / 2);
     const cx = (minX + maxX) * 0.5;
     const p = geo.attributes.position;
     for (let i = 0; i < p.count; i++) {
       const wx = p.getX(i) + cx;
       const wz = p.getZ(i);
-      p.setY(i, getTerrainHeight(wx, wz) + 0.07);
+      p.setY(i, getTerrainHeight(wx, wz) + 0.06);
     }
     const mat = new THREE.MeshBasicMaterial({
       color: colorInt,
       transparent: true,
       opacity: 0.14,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.x = cx;
