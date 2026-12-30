@@ -4,6 +4,7 @@ import { getTerrainHeight } from '../scene/diorama.js';
 import { createAntNestModel, createUnitModel } from '../scene/models.js';
 import { createTerrainPropModel } from '../scene/terrainProps.js';
 import { SWARM_TYPES, SwarmInstancedRenderer } from '../scene/swarmRenderer.js';
+import { TerrainNavigator } from './navigation.js';
 
 const MAX_ANTS_PER_TEAM = 220;
 const MAX_RATS_PER_TEAM = 200;
@@ -67,6 +68,9 @@ export class BattleEngine {
     // Pre-allocated spatial grid buckets (zero per-frame allocations)
     this.gridBuckets = Array.from({ length: GRID_COLS * GRID_ROWS }, () => []);
     this.gridUsed = [];
+
+    // Terrain-aware flow-field & tactical steering navigator
+    this.nav = new TerrainNavigator();
   }
 
   cellIndex(x, z) {
@@ -142,6 +146,7 @@ export class BattleEngine {
     this.corpses = [];
     this.nests = [];
     this.terrain = [];
+    this.nav.reset();
     this.effects.clear();
     this.running = false;
     this.resetStats();
@@ -173,6 +178,7 @@ export class BattleEngine {
       model,
     };
     this.terrain.push(feat);
+    this.nav.markTerrainDirty();
     return feat;
   }
 
@@ -181,6 +187,7 @@ export class BattleEngine {
     if (idx === -1) return false;
     this.terrainGroup.remove(this.terrain[idx].model.root);
     this.terrain.splice(idx, 1);
+    this.nav.markTerrainDirty();
     return true;
   }
 
@@ -197,6 +204,7 @@ export class BattleEngine {
         removed++;
       }
     }
+    if (removed > 0) this.nav.markTerrainDirty();
     return removed;
   }
 
@@ -369,6 +377,7 @@ export class BattleEngine {
   startBattle() {
     this.snapshotRoster();
     this.resetStats();
+    this.nav.markTerrainDirty();
     this.running = true;
 
     for (const teamId of ['A', 'B']) {
@@ -560,6 +569,9 @@ export class BattleEngine {
     const allSurfaced = surfaceA.concat(surfaceB);
     this.rebuildSpatialGrid(allSurfaced);
 
+    // Refresh terrain-aware flow fields (rebuilds immediately when walls/trees break, otherwise every 0.34s)
+    this.nav.update(dt, this.terrain, surfaceA, surfaceB, nestsA, nestsB);
+
     this.hotspots = [];
     for (const u of this.units) {
       if (!u.alive) continue;
@@ -630,6 +642,7 @@ export class BattleEngine {
           this.terrainGroup.remove(t.model.root);
           this.effects.spawnHitPuff(t.x, getTerrainHeight(t.x, t.z) + 1.0, t.z, 0x5c4a3c, 10);
           this.terrain.splice(i, 1);
+          this.nav.markTerrainDirty();
         }
       }
     }
@@ -652,6 +665,7 @@ export class BattleEngine {
       this.effects.spawnExplosion(feat.x, feat.z, 2.2, feat.type === 'wall');
       const idx = this.terrain.indexOf(feat);
       if (idx !== -1) this.terrain.splice(idx, 1);
+      this.nav.markTerrainDirty();
     }
   }
 
@@ -748,7 +762,8 @@ export class BattleEngine {
   }
 
   /**
-   * Smoothly pushes units around solid Stone Walls & Tree trunks with tangent steering so troops flow around cover!
+   * Smoothly prevents penetration into solid Stone Walls & Tree trunks while guiding
+   * tangent slide along the unit's actual facing/flow heading instead of fighting it.
    */
   applyTerrainObstacles(alive, dt) {
     if (this.terrain.length === 0) return;
@@ -768,14 +783,117 @@ export class BattleEngine {
           const overlap = minDist - dist;
           u.x += nx * overlap;
           u.z += nz * overlap;
-          // Gentle tangent slide along obstacle perimeter so armies funnel cleanly around walls & trees!
-          const dirSign = (u.facing >= 0 ? 1 : -1) * (u.id % 2 === 0 ? 1 : -1);
-          const slide = u.def.speed * 0.55 * dt;
-          u.x += -nz * dirSign * slide;
-          u.z += nx * dirSign * slide;
+          // Slide tangent along unit's current heading (aligned with flow field) so armies glide cleanly past corners
+          const fx = Math.sin(u.facing);
+          const fz = Math.cos(u.facing);
+          const tx = -nz;
+          const tz = nx;
+          const dot = fx * tx + fz * tz;
+          const dirSign = Math.abs(dot) > 0.08 ? Math.sign(dot) : (u.id % 2 === 0 ? 1 : -1);
+          const slide = u.def.speed * 0.42 * dt;
+          u.x += tx * dirSign * slide;
+          u.z += tz * dirSign * slide;
         }
       });
     }
+  }
+
+  /**
+   * Computes terrain-aware tactical movement direction (mx, mz) toward (targetX, targetZ):
+   * - Uses direct vector when clear & unobstructed for crisp melee responsiveness
+   * - Smoothly follows weighted Dijkstra flow field around Stone Walls, Trees, Lakes & Mud Bogs
+   * - Applies unit-role tactics: Roman shield-wall cohesion & Cavalry/Flanker wide sweeps
+   */
+  computeTacticalAdvance(u, target, targetIsNest, nx, nz, dist, reachable) {
+    let mx = nx;
+    let mz = nz;
+
+    if (this.nav.hasTerrain) {
+      // Close melee (<3.2u) with no wall between charges straight in; otherwise respect walls, lakes, mud & trees
+      const avoidHazards = dist > 3.2;
+      const straightClear = this.nav.hasClearPath(u.x, u.z, target.x, target.z, avoidHazards);
+      if (!straightClear) {
+        const flow = this.nav.sampleFlow(u.team, u.x, u.z, !reachable);
+        if (flow) {
+          mx = flow.x;
+          mz = flow.z;
+        } else {
+          const steer = this.nav.getPointSteer(u.x, u.z, target.x, target.z);
+          mx = steer.x;
+          mz = steer.z;
+        }
+      }
+    }
+
+    // Tactical Formation: Roman Legionnaires subtly cohere with nearby advancing allied Romans
+    if (u.type === 'roman' && dist > 3.0) {
+      let cx = 0;
+      let cz = 0;
+      let count = 0;
+      this.forEachNearby(u.x, u.z, 4.4, (other) => {
+        if (other.id !== u.id && other.team === u.team && other.type === 'roman' && other.fleeTimer <= 0) {
+          cx += other.x;
+          cz += other.z;
+          count++;
+        }
+      });
+      if (count > 0) {
+        const pullX = cx / count - u.x;
+        const pullZ = cz / count - u.z;
+        const pLen = Math.hypot(pullX, pullZ);
+        if (pLen > 1.15) {
+          mx = mx * 0.86 + (pullX / pLen) * 0.14;
+          mz = mz * 0.86 + (pullZ / pLen) * 0.14;
+          const mLen = Math.hypot(mx, mz) || 1;
+          mx /= mLen;
+          mz /= mLen;
+        }
+      }
+    }
+
+    // Tactical Flanking: Fast cavalry & flankers sweep wide around frontlines when raiding ranged backliners
+    if (
+      !targetIsNest &&
+      (u.type === 'unicorn' || u.type === 'bush_baby' || u.type === 'cat') &&
+      dist > 5.0 &&
+      dist < 22.0 &&
+      (target.type === 'elf_archer' || target.type === 'mage' || target.type === 'soldier' || target.type === 'flamethrower')
+    ) {
+      const side = u.z >= 0 ? 1 : -1;
+      const flankX = mx - mz * 0.28 * side;
+      const flankZ = mz + mx * 0.28 * side;
+      const fLen = Math.hypot(flankX, flankZ) || 1;
+      const fx = flankX / fLen;
+      const fz = flankZ / fLen;
+      // Only take the wide flank arc if the flanking lane is clean dry grass
+      if (this.nav.getSpotPenalty(u.x + fx * 2.5, u.z + fz * 2.5) < 2.0) {
+        mx = fx;
+        mz = fz;
+      }
+    }
+
+    return { x: mx, z: mz };
+  }
+
+  /**
+   * Melee wall-breaching strike when enemies are completely sealed behind Stone Walls.
+   */
+  performWallBreachAttack(u, wall) {
+    u.attackTimer = u.def.meleeCooldown || u.def.attackCooldown;
+    u.attackAnim = 1.0;
+
+    // Giants, Elephants & Apes shatter stone walls fast; regular infantry chip steadily
+    const isHeavyBreaker =
+      u.type === 'trex' || u.type === 'cyclops' || u.type === 'elephant' || u.type === 'ape' || u.type === 'terminator';
+    const baseDmg = u.def.meleeDamage || u.def.damage;
+    const wallDmg = baseDmg * (isHeavyBreaker ? 1.45 : 0.75);
+
+    this.damageTerrain(wall, wallDmg, u.type === 'terminator');
+    if (isHeavyBreaker) {
+      this.effects.spawnStompWave(wall.x, wall.z, 2.8);
+      this.cameraShake = Math.min(1, this.cameraShake + 0.22);
+    }
+    this.hotspots.push({ x: wall.x, z: wall.z, weight: isHeavyBreaker ? 2.4 : 1.0 });
   }
 
   updateNests(dt) {
@@ -1084,21 +1202,39 @@ export class BattleEngine {
       return;
     }
 
+    // --- BURNING REFLEX: SPRINT INTO A NEARBY LAKE TO EXTINGUISH FLAMES! ---
+    if (
+      u.burnTimer > 0.55 &&
+      u.type !== 'tank' &&
+      u.type !== 'terminator' &&
+      this.nav.hasLakes
+    ) {
+      const nearLake = this.nav.findNearestLake(u.x, u.z, 9.5);
+      if (nearLake) {
+        const lakeMult = this.getTerrainMoveMultiplier(u, dt);
+        if (u.burnTimer > 0) {
+          const lSteer = this.nav.getPointSteer(u.x, u.z, nearLake.x, nearLake.z);
+          const dashSpeed = u.def.speed * 1.16 * lakeMult;
+          u.x += lSteer.x * dashSpeed * dt;
+          u.z += lSteer.z * dashSpeed * dt;
+          u.facing = lerpAngle(u.facing, Math.atan2(lSteer.x, lSteer.z), Math.min(1, dt * 13));
+          u.walkPhase += dt * (dashSpeed * 2.8);
+          return;
+        }
+      }
+    }
+
     // --- CAT SKITTISH & CORNERED FURY BEHAVIOR ---
     if (u.type === 'cat' && enemyUnits.length > 0) {
       let closeEnemies = 0;
       let bigThreat = null;
       let bigThreatDist = Infinity;
-      let closestEnemy = null;
       let closestDist = Infinity;
 
       for (const e of enemyUnits) {
         const d = Math.hypot(e.x - u.x, e.z - u.z);
         if (d < 3.4) closeEnemies++;
-        if (d < closestDist) {
-          closestDist = d;
-          closestEnemy = e;
-        }
+        if (d < closestDist) closestDist = d;
         if (e.def.power >= 6 && d < 6.2 && d < bigThreatDist) {
           bigThreatDist = d;
           bigThreat = e;
@@ -1112,26 +1248,25 @@ export class BattleEngine {
           this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.6, u.z, 0xffd24c, 6);
         }
       } else if (u.corneredFuryTimer <= 0 && bigThreat && bigThreatDist < 5.8 && bigThreatDist > 2.2) {
-        // Skittish & distant! Dart sideways & backward away from intimidating giants/threats
+        // Skittish & distant! Dart safely around walls, lakes & mud away from intimidating giants
         const dx = u.x - bigThreat.x;
         const dz = u.z - bigThreat.z;
         const d = Math.hypot(dx, dz) || 1;
-        const nx = dx / d;
-        const nz = dz / d;
-        // Strafe slightly so cats circle cautiously rather than running straight into a wall
         const strafe = (u.id % 2 === 0 ? 1 : -1) * 0.42;
-        const mx = nx - nz * strafe;
-        const mz = nz + nx * strafe;
-        const ml = Math.hypot(mx, mz) || 1;
-        u.x += (mx / ml) * u.def.speed * 0.92 * dt;
-        u.z += (mz / ml) * u.def.speed * 0.92 * dt;
-        u.facing = lerpAngle(u.facing, Math.atan2(mx / ml, mz / ml), Math.min(1, dt * 12));
-        u.walkPhase += dt * 15;
+        const rawX = dx / d - (dz / d) * strafe;
+        const rawZ = dz / d + (dx / d) * strafe;
+        const rLen = Math.hypot(rawX, rawZ) || 1;
+        const safe = this.nav.getSafeRetreatDir(u.x, u.z, rawX / rLen, rawZ / rLen);
+        const catMult = this.getTerrainMoveMultiplier(u, dt);
+        u.x += safe.x * u.def.speed * 0.92 * catMult * dt;
+        u.z += safe.z * u.def.speed * 0.92 * catMult * dt;
+        u.facing = lerpAngle(u.facing, Math.atan2(safe.x, safe.z), Math.min(1, dt * 12));
+        u.walkPhase += dt * 15 * catMult;
         return;
       }
     }
 
-    // Target acquisition with throttled re-scan (fast O(1) reuse between scans for 600-unit battles!)
+    // Target acquisition with throttled re-scan & terrain/tactical awareness
     u.retargetTimer -= dt;
     let target = null;
     let targetIsNest = u.targetIsNest;
@@ -1149,13 +1284,36 @@ export class BattleEngine {
       let bestScore = Infinity;
       targetIsNest = false;
 
-      // Fast path: check nearby enemies in spatial grid first (within 9.5u) before scanning whole map!
-      this.forEachNearby(u.x, u.z, 9.5, (e) => {
-        if (e.team === u.team) return;
+      const isDirectFire = u.type === 'soldier' || u.type === 'terminator' || u.type === 'flamethrower';
+      const isFlanker = u.type === 'unicorn' || u.type === 'bush_baby' || u.type === 'cat';
+      const isArcing = u.type === 'elf_archer' || u.type === 'mage' || u.type === 'roman_spearman' || u.type === 'tank' || u.type === 'cyclops';
+
+      const scoreEnemy = (e) => {
         const dist = Math.hypot(e.x - u.x, e.z - u.z);
         let score = dist;
         if (u.type === 'cat' && (e.type === 'rat' || e.type === 'ant')) score *= 0.6;
+        // Flankers & cavalry hunt exposed ranged backliners!
+        if (
+          isFlanker &&
+          dist < 22 &&
+          (e.type === 'elf_archer' || e.type === 'mage' || e.type === 'soldier' || e.type === 'flamethrower')
+        ) {
+          score *= 0.72;
+        }
+        // Wall-aware target priority: direct-fire & melee units strongly prefer foes on their side / with clear LOS
+        if (this.nav.hasWalls && !isArcing && dist < 24) {
+          const walled = this.nav.hasWallBetween(u.x, u.z, e.x, e.z);
+          if (walled) score *= isDirectFire ? 1.85 : 1.55;
+          else if (isDirectFire && dist <= u.def.attackRange + 1.5) score *= 0.62;
+        }
         if (e.id === u.targetId) score *= 0.85;
+        return score;
+      };
+
+      // Fast path: check nearby enemies in spatial grid first (within 11u) before scanning whole map!
+      this.forEachNearby(u.x, u.z, 11.0, (e) => {
+        if (e.team === u.team) return;
+        const score = scoreEnemy(e);
         if (score < bestScore) {
           bestScore = score;
           target = e;
@@ -1163,13 +1321,10 @@ export class BattleEngine {
         }
       });
 
-      // Fallback full scan if no enemies within 9.5u
+      // Fallback full scan if no enemies within 11u
       if (!target) {
         for (const e of enemyUnits) {
-          const dist = Math.hypot(e.x - u.x, e.z - u.z);
-          let score = dist;
-          if (u.type === 'cat' && (e.type === 'rat' || e.type === 'ant')) score *= 0.6;
-          if (e.id === u.targetId) score *= 0.85;
+          const score = scoreEnemy(e);
           if (score < bestScore) {
             bestScore = score;
             target = e;
@@ -1199,12 +1354,17 @@ export class BattleEngine {
     const nx = dx / dist;
     const nz = dz / dist;
 
-    const desiredAngle = Math.atan2(nx, nz);
+    // Terrain movement slowdown (Lake wading & Mud bogs!)
+    const terrainMult = this.getTerrainMoveMultiplier(u, dt);
+    const stepDt = dt * terrainMult;
+
+    // Check whether enemies are reachable around Stone Walls or completely walled off
+    const reachable = this.nav.isReachable(u.team, u.x, u.z);
+    const advance = this.computeTacticalAdvance(u, target, targetIsNest, nx, nz, dist, reachable);
+
     const turnRate = u.type === 'tank' ? 3.2 : 10.0;
-    u.facing = lerpAngle(u.facing, desiredAngle, Math.min(1, dt * turnRate));
-    if (u.type === 'tank') {
-      u.turretAngle = lerpAngle(u.turretAngle, desiredAngle, Math.min(1, dt * 6.5));
-    }
+    const targetAngle = Math.atan2(nx, nz);
+    const moveAngle = Math.atan2(advance.x, advance.z);
 
     // Rats ignite vivid RED eyes whenever closing in or attacking!
     if (u.type === 'rat') {
@@ -1214,20 +1374,27 @@ export class BattleEngine {
     const targetRadius = targetIsNest ? target.radius : target.def.radius;
     const effectiveRange = u.def.attackRange + targetRadius * 0.85;
 
-    // Terrain movement slowdown (Lake wading & Mud bogs!)
-    const terrainMult = this.getTerrainMoveMultiplier(u, dt);
-    const stepDt = dt * terrainMult;
+    // Helper: face move direction when marching, or face target when firing/engaging
+    const faceDir = (ang) => {
+      u.facing = lerpAngle(u.facing, ang, Math.min(1, dt * turnRate));
+    };
 
-    // --- RANGED SNIPER: ELF ARCHER ---
+    // --- RANGED SNIPER: ELF ARCHER (Arcs arrows over Stone Walls & kites safely onto dry ground!) ---
     if (u.type === 'elf_archer') {
-      if (!targetIsNest && dist < u.def.kiteRange) {
-        u.x -= nx * u.def.speed * 0.8 * stepDt;
-        u.z -= nz * u.def.speed * 0.8 * stepDt;
+      const behindWallCover = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
+      if (!targetIsNest && dist < u.def.kiteRange && !behindWallCover) {
+        const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
+        u.x += safe.x * u.def.speed * 0.8 * stepDt;
+        u.z += safe.z * u.def.speed * 0.8 * stepDt;
+        faceDir(targetAngle);
         u.walkPhase += stepDt * 11;
       } else if (dist > effectiveRange * 0.92) {
-        u.x += nx * u.def.speed * stepDt;
-        u.z += nz * u.def.speed * stepDt;
+        u.x += advance.x * u.def.speed * stepDt;
+        u.z += advance.z * u.def.speed * stepDt;
+        faceDir(moveAngle);
         u.walkPhase += stepDt * 11;
+      } else {
+        faceDir(targetAngle);
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
         this.fireElfArrow(u, target, targetIsNest);
@@ -1236,16 +1403,35 @@ export class BattleEngine {
       return;
     }
 
-    // --- RANGED EXPLOSIVE CASTER: MAGE ---
+    // --- RANGED EXPLOSIVE CASTER: MAGE (Arcs orbs over walls; blasts sealed walls to open breaches!) ---
     if (u.type === 'mage') {
-      if (!targetIsNest && dist < u.def.kiteRange) {
-        u.x -= nx * u.def.speed * 0.72 * stepDt;
-        u.z -= nz * u.def.speed * 0.72 * stepDt;
+      const behindWallCover = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
+      if (!targetIsNest && dist < u.def.kiteRange && !behindWallCover) {
+        const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
+        u.x += safe.x * u.def.speed * 0.72 * stepDt;
+        u.z += safe.z * u.def.speed * 0.72 * stepDt;
+        faceDir(targetAngle);
         u.walkPhase += stepDt * 8;
       } else if (dist > effectiveRange * 0.9) {
-        u.x += nx * u.def.speed * stepDt;
-        u.z += nz * u.def.speed * stepDt;
+        // If completely walled off & out of enemy range, blast the blocking wall to open a breach!
+        const breachWall = !reachable ? this.nav.findBreachWall(u.team, u.x, u.z) : null;
+        if (breachWall) {
+          const wDist = Math.hypot(breachWall.x - u.x, breachWall.z - u.z);
+          if (wDist <= u.def.attackRange + breachWall.radius) {
+            faceDir(Math.atan2(breachWall.x - u.x, breachWall.z - u.z));
+            if (u.attackTimer <= 0) {
+              this.castMageOrb(u, breachWall, true);
+              this.hotspots.push({ x: breachWall.x, z: breachWall.z, weight: 2.2 });
+            }
+            return;
+          }
+        }
+        u.x += advance.x * u.def.speed * stepDt;
+        u.z += advance.z * u.def.speed * stepDt;
+        faceDir(moveAngle);
         u.walkPhase += stepDt * 8.5;
+      } else {
+        faceDir(targetAngle);
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
         this.castMageOrb(u, target, targetIsNest);
@@ -1254,10 +1440,12 @@ export class BattleEngine {
       return;
     }
 
-    // --- HYBRID SKIRMISHER: ROMAN SPEARMAN (Throws Spears + Melee Thrust) ---
+    // --- HYBRID SKIRMISHER: ROMAN SPEARMAN (Throws arcing spears over cover + melee thrust) ---
     if (u.type === 'roman_spearman') {
       const meleeDist = u.def.meleeRange + targetRadius * 0.85;
-      if (dist <= meleeDist) {
+      const wallBetween = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
+      if (dist <= meleeDist && !wallBetween) {
+        faceDir(targetAngle);
         this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 1.3 });
         if (u.attackTimer <= 0) {
           u.attackTimer = u.def.meleeCooldown;
@@ -1271,9 +1459,12 @@ export class BattleEngine {
         return;
       }
       if (dist > effectiveRange * 0.88) {
-        u.x += nx * u.def.speed * stepDt;
-        u.z += nz * u.def.speed * stepDt;
+        u.x += advance.x * u.def.speed * stepDt;
+        u.z += advance.z * u.def.speed * stepDt;
+        faceDir(moveAngle);
         u.walkPhase += stepDt * 10;
+      } else {
+        faceDir(targetAngle);
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
         this.throwRomanSpear(u, target, targetIsNest);
@@ -1282,41 +1473,120 @@ export class BattleEngine {
       return;
     }
 
-    // --- RELENTLESS CYBERNETIC JUGGERNAUT: AI MURDERBOT (TERMINATOR) ---
+    // --- RELENTLESS CYBERNETIC JUGGERNAUT: AI MURDERBOT (Flanks walls for LOS or melts sealed walls!) ---
     if (u.type === 'terminator') {
       const meleeDist = u.def.meleeRange + targetRadius * 0.85;
-      if (dist > meleeDist * 0.95) {
-        u.x += nx * u.def.speed * stepDt;
-        u.z += nz * u.def.speed * stepDt;
+      const wallBlocking = this.nav.hasWalls ? this.findWallBlockingShot(u.x, u.z, target.x, target.z) : null;
+
+      if (!wallBlocking && dist <= meleeDist) {
+        faceDir(targetAngle);
+        if (u.attackTimer <= 0) {
+          u.attackTimer = u.def.attackCooldown;
+          u.attackAnim = 1.0;
+          if (targetIsNest) this.damageNest(target, u.def.meleeDamage * 1.2, u);
+          else {
+            const mult = u.def.multipliers[target.type] || 1;
+            this.damageUnit(target, u.def.meleeDamage * mult, u, nx, nz, u.def.knockback * 1.6, { isExplosive: true });
+          }
+        }
+        return;
+      }
+
+      // Advance smoothly around walls/hazards; if wall-sealed, melt the blocking breach wall!
+      if (!reachable) {
+        const breachWall = this.nav.findBreachWall(u.team, u.x, u.z);
+        if (breachWall) {
+          const wdx = breachWall.x - u.x;
+          const wdz = breachWall.z - u.z;
+          const wDist = Math.hypot(wdx, wdz) || 0.001;
+          if (wDist > 6.5) {
+            u.x += advance.x * u.def.speed * stepDt;
+            u.z += advance.z * u.def.speed * stepDt;
+            faceDir(moveAngle);
+            u.walkPhase += stepDt * 8.5;
+          } else {
+            faceDir(Math.atan2(wdx, wdz));
+          }
+          if (wDist <= u.def.attackRange && u.attackTimer <= 0) {
+            u.attackTimer = u.def.attackCooldown;
+            u.attackAnim = 1.0;
+            if (u.model?.parts.muzzleFlash) u.model.parts.muzzleFlash.visible = true;
+            const sx = u.x + Math.sin(u.facing) * 0.88;
+            const sz = u.z + Math.cos(u.facing) * 0.88;
+            const sy = getTerrainHeight(u.x, u.z) + 1.02;
+            const wy = getTerrainHeight(breachWall.x, breachWall.z) + 0.9;
+            this.effects.spawnPlasmaBeam(sx, sy, sz, breachWall.x, wy, breachWall.z);
+            this.damageTerrain(breachWall, u.def.damage * 1.15, true);
+            this.hotspots.push({ x: breachWall.x, z: breachWall.z, weight: 2.0 });
+          }
+          return;
+        }
+      }
+
+      if (dist > meleeDist * 0.95 || wallBlocking) {
+        u.x += advance.x * u.def.speed * stepDt;
+        u.z += advance.z * u.def.speed * stepDt;
+        faceDir(wallBlocking ? moveAngle : targetAngle);
         u.walkPhase += stepDt * 8.5;
       }
-      if (dist <= meleeDist && u.attackTimer <= 0) {
-        u.attackTimer = u.def.attackCooldown;
-        u.attackAnim = 1.0;
-        if (targetIsNest) this.damageNest(target, u.def.meleeDamage * 1.2, u);
-        else {
-          const mult = u.def.multipliers[target.type] || 1;
-          this.damageUnit(target, u.def.meleeDamage * mult, u, nx, nz, u.def.knockback * 1.6, { isExplosive: true });
-        }
-      } else if (dist <= effectiveRange && u.attackTimer <= 0) {
+      if (!wallBlocking && dist <= effectiveRange && u.attackTimer <= 0) {
         this.fireTerminatorPlasma(u, target, targetIsNest);
         this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 2.2 });
       }
       return;
     }
 
-    // --- RANGED: MODERN SOLDIER ---
+    // --- RANGED: MODERN SOLDIER (Flanks Stone Walls for clear LOS & kites onto open dry ground!) ---
     if (u.type === 'soldier') {
-      if (!targetIsNest && dist < u.def.kiteRange) {
-        u.x -= nx * u.def.speed * 0.78 * stepDt;
-        u.z -= nz * u.def.speed * 0.78 * stepDt;
+      const wallBlocking = this.nav.hasWalls ? this.findWallBlockingShot(u.x, u.z, target.x, target.z) : null;
+
+      if (!wallBlocking && !targetIsNest && dist < u.def.kiteRange) {
+        const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
+        u.x += safe.x * u.def.speed * 0.78 * stepDt;
+        u.z += safe.z * u.def.speed * 0.78 * stepDt;
+        faceDir(targetAngle);
         u.walkPhase += stepDt * 9;
-      } else if (dist > effectiveRange * 0.92) {
-        u.x += nx * u.def.speed * stepDt;
-        u.z += nz * u.def.speed * stepDt;
+      } else if (dist > effectiveRange * 0.92 || (wallBlocking && reachable)) {
+        // Actively flank around Stone Walls instead of wasting AR-15 bursts into solid stone!
+        u.x += advance.x * u.def.speed * stepDt;
+        u.z += advance.z * u.def.speed * stepDt;
+        faceDir(moveAngle);
         u.walkPhase += stepDt * 10;
+      } else {
+        faceDir(targetAngle);
       }
-      if (dist <= effectiveRange && u.attackTimer <= 0) {
+
+      // If completely walled off & target is out of range, advance and help chip the blocking breach wall
+      if (!reachable) {
+        const breachWall = this.nav.findBreachWall(u.team, u.x, u.z);
+        if (breachWall) {
+          const wdx = breachWall.x - u.x;
+          const wdz = breachWall.z - u.z;
+          const wDist = Math.hypot(wdx, wdz) || 0.001;
+          if (wDist > 7.0) {
+            u.x += advance.x * u.def.speed * stepDt;
+            u.z += advance.z * u.def.speed * stepDt;
+            faceDir(moveAngle);
+            u.walkPhase += stepDt * 10;
+          } else {
+            faceDir(Math.atan2(wdx, wdz));
+          }
+          if (wDist <= u.def.attackRange && u.attackTimer <= 0) {
+            u.attackTimer = u.def.attackCooldown;
+            u.attackAnim = 1.0;
+            const sx = u.x + Math.sin(u.facing) * 0.62;
+            const sz = u.z + Math.cos(u.facing) * 0.62;
+            const sy = getTerrainHeight(u.x, u.z) + 0.9;
+            const wy = getTerrainHeight(breachWall.x, breachWall.z) + 0.85;
+            this.effects.spawnTracer(sx, sy, sz, breachWall.x, wy, breachWall.z);
+            this.damageTerrain(breachWall, u.def.damage * 0.65, false);
+          }
+          return;
+        }
+      }
+
+      // Only open fire when LOS is clear (or if completely sealed off with no gap around the wall)
+      if (dist <= effectiveRange && u.attackTimer <= 0 && (!wallBlocking || !reachable)) {
         u.burstLeft = u.def.burstCount;
         u.burstTimer = 0;
         u.burstTargetId = target.id;
@@ -1327,34 +1597,63 @@ export class BattleEngine {
       return;
     }
 
-    // --- RANGED AoE: WWII FLAMETHROWER ---
+    // --- RANGED AoE: WWII FLAMETHROWER (Flanks around Stone Walls & kites safely!) ---
     if (u.type === 'flamethrower') {
-      if (!targetIsNest && dist < u.def.kiteRange) {
-        u.x -= nx * u.def.speed * 0.65 * stepDt;
-        u.z -= nz * u.def.speed * 0.65 * stepDt;
+      const wallBlocking = this.nav.hasWalls ? this.findWallBlockingShot(u.x, u.z, target.x, target.z) : null;
+
+      if (!wallBlocking && !targetIsNest && dist < u.def.kiteRange) {
+        const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
+        u.x += safe.x * u.def.speed * 0.65 * stepDt;
+        u.z += safe.z * u.def.speed * 0.65 * stepDt;
+        faceDir(targetAngle);
         u.walkPhase += stepDt * 8;
-      } else if (dist > effectiveRange * 0.86) {
-        u.x += nx * u.def.speed * stepDt;
-        u.z += nz * u.def.speed * stepDt;
+      } else if (dist > effectiveRange * 0.86 || (wallBlocking && reachable)) {
+        u.x += advance.x * u.def.speed * stepDt;
+        u.z += advance.z * u.def.speed * stepDt;
+        faceDir(moveAngle);
         u.walkPhase += stepDt * 9.5;
+      } else {
+        faceDir(targetAngle);
       }
-      if (dist <= effectiveRange && u.attackTimer <= 0) {
+
+      if (dist <= effectiveRange && u.attackTimer <= 0 && !wallBlocking) {
         this.fireFlamethrowerCone(u, nx, nz, enemyUnits, enemyNests);
         this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 1.8 });
       }
       return;
     }
 
-    // --- RANGED ARMORED: TANK ---
+    // --- RANGED ARMORED: TANK (Arcs HE shells over cover; blasts sealed walls to open breaches!) ---
     if (u.type === 'tank') {
-      if (!targetIsNest && dist < u.def.minRange) {
-        u.x -= nx * u.def.speed * 0.55 * stepDt;
-        u.z -= nz * u.def.speed * 0.55 * stepDt;
+      const behindWallCover = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
+      if (!targetIsNest && dist < u.def.minRange && !behindWallCover) {
+        const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
+        u.x += safe.x * u.def.speed * 0.55 * stepDt;
+        u.z += safe.z * u.def.speed * 0.55 * stepDt;
+        faceDir(Math.atan2(-safe.x, -safe.z));
+        u.turretAngle = lerpAngle(u.turretAngle, targetAngle, Math.min(1, dt * 6.5));
         u.walkPhase += stepDt * 5;
       } else if (dist > effectiveRange * 0.88) {
-        u.x += nx * u.def.speed * stepDt;
-        u.z += nz * u.def.speed * stepDt;
+        const breachWall = !reachable ? this.nav.findBreachWall(u.team, u.x, u.z) : null;
+        if (breachWall) {
+          const wDist = Math.hypot(breachWall.x - u.x, breachWall.z - u.z);
+          if (wDist <= u.def.attackRange) {
+            u.turretAngle = lerpAngle(u.turretAngle, Math.atan2(breachWall.x - u.x, breachWall.z - u.z), Math.min(1, dt * 6.5));
+            if (u.attackTimer <= 0) {
+              this.fireTankShell(u, breachWall.x, breachWall.z);
+              this.hotspots.push({ x: breachWall.x, z: breachWall.z, weight: 2.6 });
+            }
+            return;
+          }
+        }
+        u.x += advance.x * u.def.speed * stepDt;
+        u.z += advance.z * u.def.speed * stepDt;
+        faceDir(moveAngle);
+        u.turretAngle = lerpAngle(u.turretAngle, targetAngle, Math.min(1, dt * 6.5));
         u.walkPhase += stepDt * 6;
+      } else {
+        faceDir(targetAngle);
+        u.turretAngle = lerpAngle(u.turretAngle, targetAngle, Math.min(1, dt * 6.5));
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
         this.fireTankShell(u, target.x, target.z);
@@ -1363,10 +1662,13 @@ export class BattleEngine {
       return;
     }
 
-    // --- HYBRID GIANT: CYCLOPS ---
+    // --- HYBRID GIANT: CYCLOPS (Routes around terrain; smashes/boulders sealed walls!) ---
     if (u.type === 'cyclops') {
       const meleeDist = u.def.meleeRange + targetRadius * 0.9;
-      if (dist <= meleeDist) {
+      const wallBetween = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
+
+      if (dist <= meleeDist && !wallBetween) {
+        faceDir(targetAngle);
         if (u.attackTimer > 0.4 && u.throwAnim <= 0.1) {
           u.attackTimer = Math.min(u.attackTimer, 0.35);
         }
@@ -1377,10 +1679,34 @@ export class BattleEngine {
         return;
       }
 
+      // If enemies are completely sealed behind a wall, smash or hurl boulders at the blocking wall!
+      if (!reachable) {
+        const breachWall = this.nav.findBreachWall(u.team, u.x, u.z);
+        if (breachWall) {
+          const wdx = breachWall.x - u.x;
+          const wdz = breachWall.z - u.z;
+          const wDist = Math.hypot(wdx, wdz) || 0.001;
+          if (wDist <= u.def.meleeRange + breachWall.radius + 0.5) {
+            faceDir(Math.atan2(wdx, wdz));
+            if (u.attackTimer <= 0) this.performWallBreachAttack(u, breachWall);
+            return;
+          }
+          if (dist > effectiveRange && wDist <= u.def.attackRange && u.attackTimer <= 0) {
+            faceDir(Math.atan2(wdx, wdz));
+            this.throwCyclopsBoulder(u, breachWall.x, breachWall.z);
+            this.hotspots.push({ x: breachWall.x, z: breachWall.z, weight: 2.6 });
+            return;
+          }
+        }
+      }
+
       if (dist > effectiveRange * 0.85 || u.attackTimer > 0.35) {
-        u.x += nx * u.def.speed * stepDt;
-        u.z += nz * u.def.speed * stepDt;
+        u.x += advance.x * u.def.speed * stepDt;
+        u.z += advance.z * u.def.speed * stepDt;
+        faceDir(moveAngle);
         u.walkPhase += stepDt * (u.def.speed * 2.1);
+      } else {
+        faceDir(targetAngle);
       }
 
       if (dist <= effectiveRange && u.attackTimer <= 0) {
@@ -1392,20 +1718,37 @@ export class BattleEngine {
       return;
     }
 
-    // --- MELEE UNITS (Ant, Cat, Rat, Ape, Bush Baby, Roman, Unicorn, Zombie, T-Rex) ---
-    if (dist > effectiveRange) {
+    // --- MELEE UNITS (Ant, Cat, Rat, Ape, Bush Baby, Elephant, Roman, Unicorn, Zombie, T-Rex) ---
+    // If completely walled off with no gap around the Stone Wall, actively smash the blocking wall!
+    if (!reachable && this.nav.hasWalls) {
+      const breachWall = this.nav.findBreachWall(u.team, u.x, u.z);
+      if (breachWall) {
+        const wdx = breachWall.x - u.x;
+        const wdz = breachWall.z - u.z;
+        const wDist = Math.hypot(wdx, wdz) || 0.001;
+        const wallReach = u.def.attackRange + breachWall.radius + 0.55;
+        if (wDist <= wallReach) {
+          faceDir(Math.atan2(wdx, wdz));
+          if (u.attackTimer <= 0) this.performWallBreachAttack(u, breachWall);
+          return;
+        }
+      }
+    }
+
+    const wallBlocksMelee = this.nav.hasWalls && dist <= effectiveRange + 0.5 && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
+    if (dist > effectiveRange || wallBlocksMelee) {
       let moveSpeed = u.def.speed * terrainMult;
       if (u.type === 'unicorn') {
         u.chargeMomentum = Math.min(1, u.chargeMomentum + dt * 0.75);
         moveSpeed *= 1 + u.chargeMomentum * 0.34;
         if (u.chargeMomentum > 0.65 && Math.random() < dt * 7) {
           this.effects.spawnParticle(
-            u.x - nx * 0.5,
+            u.x - advance.x * 0.5,
             getTerrainHeight(u.x, u.z) + 0.18,
-            u.z - nz * 0.5,
-            -nx * 1.2,
+            u.z - advance.z * 0.5,
+            -advance.x * 1.2,
             0.9,
-            -nz * 1.2,
+            -advance.z * 1.2,
             0xfff5c0,
             0.09,
             0.35,
@@ -1424,14 +1767,15 @@ export class BattleEngine {
         }
       } else if (u.type === 'cat' && u.corneredFuryTimer > 0) {
         moveSpeed *= 1.25;
-      } else if (u.type === 'bush_baby' && dist <= u.def.pounceRange && u.attackTimer <= 0.15) {
+      } else if (u.type === 'bush_baby' && !wallBlocksMelee && dist <= u.def.pounceRange && u.attackTimer <= 0.15) {
         // Spring-loaded bush baby pounce boost right onto prey!
-        u.vx += nx * 10.5;
-        u.vz += nz * 10.5;
+        u.vx += advance.x * 10.5;
+        u.vz += advance.z * 10.5;
         u.attackAnim = 0.85;
       }
-      u.x += nx * moveSpeed * dt;
-      u.z += nz * moveSpeed * dt;
+      u.x += advance.x * moveSpeed * dt;
+      u.z += advance.z * moveSpeed * dt;
+      faceDir(moveAngle);
       u.walkPhase += dt * (moveSpeed * 2.2);
 
       if (u.type === 'trex') {
@@ -1442,6 +1786,7 @@ export class BattleEngine {
         }
       }
     } else {
+      faceDir(targetAngle);
       this.hotspots.push({
         x: (u.x + target.x) * 0.5,
         z: (u.z + target.z) * 0.5,
@@ -1652,6 +1997,7 @@ export class BattleEngine {
       if (d > coneRange + e.def.radius) continue;
       const dot = (ex / d) * nx + (ez / d) * nz;
       if (dot >= minCos || d < 1.6) {
+        if (this.nav.hasWalls && this.findWallBlockingShot(u.x, u.z, e.x, e.z)) continue;
         const mult = u.def.multipliers[e.type] || 1;
         this.damageUnit(e, u.def.damage * mult, u, ex / d, ez / d, u.def.knockback, { isFire: true });
         if (e.alive) {
@@ -1895,12 +2241,12 @@ export class BattleEngine {
 
     const len = Math.hypot(rx, rz);
     if (len > 0.001) {
-      const nx = rx / len;
-      const nz = rz / len;
-      const fleeSpeed = u.def.speed * 1.24;
-      u.x += nx * fleeSpeed * dt;
-      u.z += nz * fleeSpeed * dt;
-      u.facing = lerpAngle(u.facing, Math.atan2(nx, nz), Math.min(1, dt * 13));
+      const safe = this.nav.getSafeRetreatDir(u.x, u.z, rx / len, rz / len);
+      const fleeMult = this.getTerrainMoveMultiplier(u, dt);
+      const fleeSpeed = u.def.speed * 1.24 * fleeMult;
+      u.x += safe.x * fleeSpeed * dt;
+      u.z += safe.z * fleeSpeed * dt;
+      u.facing = lerpAngle(u.facing, Math.atan2(safe.x, safe.z), Math.min(1, dt * 13));
       u.walkPhase += dt * (fleeSpeed * 3.1);
     }
   }
@@ -1920,17 +2266,17 @@ export class BattleEngine {
       const dx = nest.x - u.x;
       const dz = nest.z - u.z;
       const dist = Math.hypot(dx, dz) || 0.001;
-      const nx = dx / dist;
-      const nz = dz / dist;
+      const steer = this.nav.getPointSteer(u.x, u.z, nest.x, nest.z);
+      const antMult = this.getTerrainMoveMultiplier(u, dt);
 
-      const dragSpeed = u.def.speed * (corpse.biomass >= 3 ? 0.58 : 0.74);
-      u.x += nx * dragSpeed * dt;
-      u.z += nz * dragSpeed * dt;
-      u.facing = lerpAngle(u.facing, Math.atan2(nx, nz), Math.min(1, dt * 10));
-      u.walkPhase += dt * 14;
+      const dragSpeed = u.def.speed * (corpse.biomass >= 3 ? 0.58 : 0.74) * antMult;
+      u.x += steer.x * dragSpeed * dt;
+      u.z += steer.z * dragSpeed * dt;
+      u.facing = lerpAngle(u.facing, Math.atan2(steer.x, steer.z), Math.min(1, dt * 10));
+      u.walkPhase += dt * 14 * antMult;
 
-      const pullX = u.x - nx * (0.45 + corpse.radius * 0.45);
-      const pullZ = u.z - nz * (0.45 + corpse.radius * 0.45);
+      const pullX = u.x - steer.x * (0.45 + corpse.radius * 0.45);
+      const pullZ = u.z - steer.z * (0.45 + corpse.radius * 0.45);
       corpse.x = THREE.MathUtils.lerp(corpse.x, pullX, Math.min(1, dt * 12));
       corpse.z = THREE.MathUtils.lerp(corpse.z, pullZ, Math.min(1, dt * 12));
 
@@ -1958,12 +2304,12 @@ export class BattleEngine {
         u.targetCorpseId = null;
         return true;
       }
-      const nx = dx / dist;
-      const nz = dz / dist;
-      u.x += nx * u.def.speed * dt;
-      u.z += nz * u.def.speed * dt;
-      u.facing = lerpAngle(u.facing, Math.atan2(nx, nz), Math.min(1, dt * 10));
-      u.walkPhase += dt * 13;
+      const steer = this.nav.getPointSteer(u.x, u.z, corpse.x, corpse.z);
+      const antMult = this.getTerrainMoveMultiplier(u, dt);
+      u.x += steer.x * u.def.speed * antMult * dt;
+      u.z += steer.z * u.def.speed * antMult * dt;
+      u.facing = lerpAngle(u.facing, Math.atan2(steer.x, steer.z), Math.min(1, dt * 10));
+      u.walkPhase += dt * 13 * antMult;
       return true;
     }
 
