@@ -1,4 +1,5 @@
 import * as THREE from '../../vendor/three.module.min.js';
+import { ARENA } from '../config/units.js';
 import { getTerrainHeight } from './diorama.js';
 import { toyMat } from './models.js';
 
@@ -20,8 +21,15 @@ function makeConformedDisc(cx, cz, radius, yLift, colorHex, roughness, metalness
     // Gentle organic wavy perimeter so lakes & mud bogs look natural rather than rigid circles
     const ang = Math.atan2(lz, lx);
     const wobble = 1 + Math.sin(ang * 3 + cx * 0.7) * 0.07 + Math.cos(ang * 5 - cz * 0.6) * 0.04;
-    const ox = lx * wobble;
-    const oz = lz * wobble;
+    let ox = lx * wobble;
+    let oz = lz * wobble;
+    // Clip live battlefield lakes/mud cleanly to the green diorama edges so edge-placed water forms a crisp cutaway!
+    if (!flat) {
+      const wx = THREE.MathUtils.clamp(cx + ox, -ARENA.HALF_W + 0.12, ARENA.HALF_W - 0.12);
+      const wz = THREE.MathUtils.clamp(cz + oz, -ARENA.HALF_D + 0.12, ARENA.HALF_D - 0.12);
+      ox = wx - cx;
+      oz = wz - cz;
+    }
     const wy = flat ? yLift : getTerrainHeight(cx + ox, cz + oz) + yLift;
     pos.setXYZ(i, ox, wy, oz);
   }

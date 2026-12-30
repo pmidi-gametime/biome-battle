@@ -223,16 +223,17 @@ function getCurrentBrushRadius() {
   return Math.max(def.radius + 0.35, def.brushSpread[1] + 0.4);
 }
 
-function applyBrushAt(point, isInitialClick) {
-  const z = THREE.MathUtils.clamp(
-    point.z,
-    -ARENA.HALF_D + ARENA.EDGE_MARGIN,
-    ARENA.HALF_D - ARENA.EDGE_MARGIN
-  );
+function getTerrainEdgeMargin(type) {
+  if (type === 'wall' || type === 'tree') return 0.35;
+  if (type === 'lake' || type === 'mud') return 0.75;
+  return 1.15; // fort / outpost
+}
 
+function applyBrushAt(point, isInitialClick) {
   if (ui.tool === 'erase') {
     const r = getCurrentBrushRadius();
-    const x = THREE.MathUtils.clamp(point.x, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
+    const x = THREE.MathUtils.clamp(point.x, -ARENA.HALF_W + 0.3, ARENA.HALF_W - 0.3);
+    const z = THREE.MathUtils.clamp(point.z, -ARENA.HALF_D + 0.3, ARENA.HALF_D - 0.3);
     const removedUnits = engine.eraseNear(null, x, z, r);
     const removedTerrain = engine.eraseTerrainNear(x, z, r);
     if (removedUnits > 0 || removedTerrain > 0) {
@@ -241,11 +242,13 @@ function applyBrushAt(point, isInitialClick) {
     return;
   }
 
-  // Terrain modifier brush (Wall, Lake, Mud, Trees — paintable anywhere across the battlefield!)
+  // Terrain modifier brush (Wall, Lake, Mud, Trees, Fort, Outpost — paintable all the way to the edge!)
   if (ui.selectedKind === 'terrain') {
     const tdef = TERRAIN_DEFS[ui.selectedTerrain];
     if (!tdef) return;
-    const x = THREE.MathUtils.clamp(point.x, -ARENA.HALF_W + 1.8, ARENA.HALF_W - 1.8);
+    const pad = getTerrainEdgeMargin(ui.selectedTerrain);
+    const x = THREE.MathUtils.clamp(point.x, -ARENA.HALF_W + pad, ARENA.HALF_W - pad);
+    const z = THREE.MathUtils.clamp(point.z, -ARENA.HALF_D + pad, ARENA.HALF_D - pad);
     let rotY =
       ui.selectedTerrain === 'wall' ? Math.PI / 2 :
       ui.selectedTerrain === 'fort' || ui.selectedTerrain === 'outpost' ? 0 :
@@ -270,6 +273,11 @@ function applyBrushAt(point, isInitialClick) {
   }
 
   // Unit brush: automatically assign Team A (left) or Team B (right) based on pointer side!
+  const z = THREE.MathUtils.clamp(
+    point.z,
+    -ARENA.HALF_D + ARENA.EDGE_MARGIN,
+    ARENA.HALF_D - ARENA.EDGE_MARGIN
+  );
   const team = getTeamForX(point.x);
   const x = THREE.MathUtils.clamp(point.x, team.minX, team.maxX);
 
@@ -365,13 +373,14 @@ canvas.addEventListener('pointermove', (e) => {
 
   const isTerrain = ui.tool !== 'erase' && ui.selectedKind === 'terrain';
   const team = getTeamForX(pt.x);
+  const pad = ui.tool === 'erase' ? 0.3 : isTerrain ? getTerrainEdgeMargin(ui.selectedTerrain) : ARENA.EDGE_MARGIN;
   const cx = ui.tool === 'erase' || isTerrain
-    ? THREE.MathUtils.clamp(pt.x, -ARENA.HALF_W + 1.8, ARENA.HALF_W - 1.8)
+    ? THREE.MathUtils.clamp(pt.x, -ARENA.HALF_W + pad, ARENA.HALF_W - pad)
     : THREE.MathUtils.clamp(pt.x, team.minX, team.maxX);
   const cz = THREE.MathUtils.clamp(
     pt.z,
-    -ARENA.HALF_D + ARENA.EDGE_MARGIN,
-    ARENA.HALF_D - ARENA.EDGE_MARGIN
+    -ARENA.HALF_D + pad,
+    ARENA.HALF_D - pad
   );
 
   const cursorColor =

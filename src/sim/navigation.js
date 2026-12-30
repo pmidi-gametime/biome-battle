@@ -229,7 +229,7 @@ export class TerrainNavigator {
         const wc = this.worldToCol(t.x);
         const wr = this.worldToRow(t.z);
         const isLake = t.type === 'lake';
-        const edgeThresh = isLake ? 4.4 : 3.4;
+        const edgeThresh = isLake ? 5.2 : 4.2;
         const sealCell = (sc, sr) => {
           if (sc < 0 || sc >= COLS || sr < 0 || sr >= ROWS) return;
           const sIdx = sr * COLS + sc;

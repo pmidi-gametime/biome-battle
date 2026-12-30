@@ -62,9 +62,9 @@ const ARCHETYPES = [
       const shiftX = rand(-2.2, 2.2);
 
       // North, center, and south impassable lake segments leaving 2 wide land bridges at z ≈ -8.5 and z ≈ +8.5!
-      addLakeLine(items, shiftX + dir * 1.5, -21.5, shiftX + dir * 0.6, -14.8, 3.8, 0.7);
+      addLakeLine(items, shiftX + dir * 1.5, -22.8, shiftX + dir * 0.6, -14.8, 3.8, 0.7);
       addLakeLine(items, shiftX - dir * 0.6, -3.5, shiftX + dir * 0.6, 3.5, 3.8, 0.9);
-      addLakeLine(items, shiftX + dir * 0.6, 14.8, shiftX - dir * 1.5, 21.5, 3.8, 0.7);
+      addLakeLine(items, shiftX + dir * 0.6, 14.8, shiftX - dir * 1.5, 22.8, 3.8, 0.7);
 
       // Facing watchtowers overlooking the bridges + strategic Forts on the flanks
       items.push({ type: 'outpost', x: jitter(-11.5, 1.5), z: jitter(-8.5, 1.2), rotationY: 0 });

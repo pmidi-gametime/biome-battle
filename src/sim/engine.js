@@ -157,8 +157,9 @@ export class BattleEngine {
     const def = TERRAIN_DEFS[type];
     if (!def || this.terrain.length >= 280) return null;
 
-    const cx = THREE.MathUtils.clamp(x, -ARENA.HALF_W + 1.8, ARENA.HALF_W - 1.8);
-    const cz = THREE.MathUtils.clamp(z, -ARENA.HALF_D + 1.8, ARENA.HALF_D - 1.8);
+    const pad = type === 'wall' || type === 'tree' ? 0.35 : type === 'lake' || type === 'mud' ? 0.75 : 1.15;
+    const cx = THREE.MathUtils.clamp(x, -ARENA.HALF_W + pad, ARENA.HALF_W - pad);
+    const cz = THREE.MathUtils.clamp(z, -ARENA.HALF_D + pad, ARENA.HALF_D - pad);
     const model = createTerrainPropModel(type, cx, cz, rotationY, false);
     this.terrainGroup.add(model.root);
 
@@ -659,6 +660,8 @@ export class BattleEngine {
     this.hotspots = [];
     for (const u of this.units) {
       if (!u.alive) continue;
+      u.prevX = u.x;
+      u.prevZ = u.z;
       const allies = u.team === 'A' ? surfaceA : surfaceB;
       const enemyUnits = u.team === 'A' ? surfaceB : surfaceA;
       const enemyNests = u.team === 'A' ? nestsB : nestsA;
@@ -672,31 +675,40 @@ export class BattleEngine {
     for (const u of this.units) {
       if (!u.alive || u.burrowState === 'digging') continue;
       if (!u.garrisonOutpostId) {
+        const prevX = u.prevX !== undefined ? u.prevX : u.x;
+        const prevZ = u.prevZ !== undefined ? u.prevZ : u.z;
         u.x = THREE.MathUtils.clamp(u.x + u.vx * dt, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
         u.z = THREE.MathUtils.clamp(u.z + u.vz * dt, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
-        // Hard water boundary check post-velocity so knockback can NEVER launch a unit across or into water!
-        if (this.nav.hasLakes) {
-          for (let li = 0; li < this.nav.lakes.length; li++) {
-            const lk = this.nav.lakes[li];
-            if (!lk.alive) continue;
-            const minD = lk.radius + u.def.radius + 0.08;
-            const ldx = u.x - lk.x;
-            const ldz = u.z - lk.z;
-            const dSq = ldx * ldx + ldz * ldz;
-            if (dSq < minD * minD) {
-              const d = Math.sqrt(dSq);
-              const lnx = d > 0.001 ? ldx / d : (u.team === 'A' ? -1 : 1);
-              const lnz = d > 0.001 ? ldz / d : 0;
-              u.x = THREE.MathUtils.clamp(lk.x + lnx * minD, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
-              u.z = THREE.MathUtils.clamp(lk.z + lnz * minD, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
-              // Cancel inward velocity component along shoreline normal
-              const vn = u.vx * lnx + u.vz * lnz;
-              if (vn < 0) {
-                u.vx -= lnx * vn;
-                u.vz -= lnz * vn;
+        // Hard post-velocity boundary for impassable Lakes AND solid Stone Walls (prevents knockback/crowd tunneling!)
+        if (this.nav.hasLakes || this.nav.hasWalls) {
+          const checkSolid = (list, extraPad) => {
+            for (let si = 0; si < list.length; si++) {
+              const obs = list[si];
+              if (!obs.alive) continue;
+              const minD = obs.radius + u.def.radius + extraPad;
+              const odx = u.x - obs.x;
+              const odz = u.z - obs.z;
+              const dSq = odx * odx + odz * odz;
+              if (dSq < minD * minD) {
+                // Push back toward the side the unit came from so units NEVER pop through to the opposite side!
+                const pdx = prevX - obs.x;
+                const pdz = prevZ - obs.z;
+                const pDist = Math.hypot(pdx, pdz);
+                const d = Math.sqrt(dSq);
+                const lnx = pDist > 0.01 ? pdx / pDist : d > 0.001 ? odx / d : (u.team === 'A' ? -1 : 1);
+                const lnz = pDist > 0.01 ? pdz / pDist : d > 0.001 ? odz / d : 0;
+                u.x = THREE.MathUtils.clamp(obs.x + lnx * minD, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
+                u.z = THREE.MathUtils.clamp(obs.z + lnz * minD, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
+                const vn = u.vx * lnx + u.vz * lnz;
+                if (vn < 0) {
+                  u.vx -= lnx * vn;
+                  u.vz -= lnz * vn;
+                }
               }
             }
-          }
+          };
+          if (this.nav.hasLakes) checkSolid(this.nav.lakes, 0.08);
+          if (this.nav.hasWalls) checkSolid(this.nav.walls, 0.04);
         }
       }
       const damp = Math.exp(-7.5 * dt);
@@ -1050,12 +1062,35 @@ export class BattleEngine {
     for (let tIdx = 0; tIdx < this.terrain.length; tIdx++) {
       const obs = this.terrain[tIdx];
       if (!obs.alive || obs.type === 'mud') continue;
-      const searchR = obs.radius + 2.1;
+      const searchR = obs.radius + 2.3;
+      const isEdgeBlocker = obs.type === 'wall' || obs.type === 'lake';
+      const nearNorth = isEdgeBlocker && obs.z <= -ARENA.HALF_D + 2.8;
+      const nearSouth = isEdgeBlocker && obs.z >= ARENA.HALF_D - 2.8;
+      const nearWest = isEdgeBlocker && obs.x <= -ARENA.HALF_W + 2.8;
+      const nearEast = isEdgeBlocker && obs.x >= ARENA.HALF_W - 2.8;
+
       this.forEachNearby(obs.x, obs.z, searchR, (u) => {
         if (u.garrisonOutpostId) return;
         const dx = u.x - obs.x;
         const dz = u.z - obs.z;
         const minDist = u.def.radius + obs.radius + (obs.type === 'lake' ? 0.08 : 0);
+
+        // Hard edge-gap seal: prevent units from squeezing between an edge-touching Wall/Lake and the arena rim!
+        if ((nearNorth && u.z < obs.z) || (nearSouth && u.z > obs.z)) {
+          if (Math.abs(dx) < minDist) {
+            const pushSign = dx >= 0 ? 1 : -1;
+            u.x = THREE.MathUtils.clamp(obs.x + pushSign * minDist, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
+            return;
+          }
+        }
+        if ((nearWest && u.x < obs.x) || (nearEast && u.x > obs.x)) {
+          if (Math.abs(dz) < minDist) {
+            const pushSign = dz >= 0 ? 1 : -1;
+            u.z = THREE.MathUtils.clamp(obs.z + pushSign * minDist, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
+            return;
+          }
+        }
+
         const distSq = dx * dx + dz * dz;
         if (distSq < minDist * minDist && distSq > 0.00001) {
           const dist = Math.sqrt(distSq);
