@@ -421,7 +421,7 @@ export class EffectsManager {
   /**
    * Launches an arcing 3D projectile (Tank Shell, Cyclops Boulder, Elf Arrow, Roman Spear, or Mage Arcane Orb).
    */
-  spawnProjectile({ kind, sx, sy, sz, tx, tz, flightTime, arcHeight, onImpact }) {
+  spawnProjectile({ kind, team = null, dangerRadius = 1.2, sx, sy, sz, tx, tz, flightTime, arcHeight, onImpact }) {
     let mesh;
     let alignToVelocity = false;
 
@@ -465,8 +465,17 @@ export class EffectsManager {
     mesh.position.set(sx, sy, sz);
     this.group.add(mesh);
 
+    const fdx = tx - sx;
+    const fdz = tz - sz;
+    const fDist = Math.hypot(fdx, fdz) || 1;
+
     this.projectiles.push({
       kind,
+      team,
+      dangerRadius,
+      isAoE: kind === 'shell' || kind === 'boulder' || kind === 'magic',
+      dirX: fdx / fDist,
+      dirZ: fdz / fDist,
       mesh,
       alignToVelocity,
       sx,

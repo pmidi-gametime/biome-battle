@@ -66,6 +66,8 @@ export class BattleEngine {
     this.cameraShake = 0;
     this.outpostTacticsTimer = 0;
     this.outpostStalemateTimer = { A: 0, B: 0 };
+    this.incomingForA = [];
+    this.incomingForB = [];
 
     // Pre-allocated spatial grid buckets (zero per-frame allocations)
     this.gridBuckets = Array.from({ length: GRID_COLS * GRID_ROWS }, () => []);
@@ -139,6 +141,8 @@ export class BattleEngine {
     this.cameraShake = 0;
     this.outpostTacticsTimer = 0;
     this.outpostStalemateTimer = { A: 0, B: 0 };
+    this.incomingForA = [];
+    this.incomingForB = [];
   }
 
   clearAll() {
@@ -390,6 +394,15 @@ export class BattleEngine {
       targetIsNest: false,
       targetIsOutpost: false,
       retargetTimer: Math.random() * 0.2,
+      // Ranged evasion & smoothed ground velocity tracking
+      evadeTimer: 0,
+      evadeTilt: 0,
+      evadeDustCd: 0,
+      underRangedFireTimer: 0,
+      rangedThreatX: cx,
+      rangedThreatZ: cz,
+      moveVx: 0,
+      moveVz: 0,
     };
 
     this.units.push(unit);
@@ -666,6 +679,28 @@ export class BattleEngine {
     // Refresh terrain-aware flow fields (include enemy-occupied Outposts as attackable goals!)
     this.nav.update(dt, this.terrain, surfaceA, surfaceB, nestsA.concat(outpostsA), nestsB.concat(outpostsB));
 
+    // Snapshot active enemy projectiles in flight so all grounded units can actively dodge them!
+    this.incomingForA.length = 0;
+    this.incomingForB.length = 0;
+    const activeProj = this.effects.projectiles;
+    for (let i = 0; i < activeProj.length; i++) {
+      const pr = activeProj[i];
+      if (!pr.team) continue;
+      const timeLeft = Math.max(0.01, pr.duration - pr.t);
+      if (timeLeft > 1.1) continue;
+      const entry = {
+        tx: pr.tx,
+        tz: pr.tz,
+        dirX: pr.dirX,
+        dirZ: pr.dirZ,
+        dangerRadius: pr.dangerRadius,
+        timeLeft,
+        isAoE: pr.isAoE,
+      };
+      if (pr.team === 'B') this.incomingForA.push(entry);
+      else if (pr.team === 'A') this.incomingForB.push(entry);
+    }
+
     this.hotspots = [];
     for (const u of this.units) {
       if (!u.alive) continue;
@@ -719,6 +754,16 @@ export class BattleEngine {
           if (this.nav.hasLakes) checkSolid(this.nav.lakes, 0.08);
           if (this.nav.hasWalls) checkSolid(this.nav.walls, 0.04);
         }
+        // Track actual ground velocity for hitscan evasion & realistic projectile leading
+        const invDt = 1 / Math.max(0.004, dt);
+        const rawVx = THREE.MathUtils.clamp((u.x - prevX) * invDt, -16, 16);
+        const rawVz = THREE.MathUtils.clamp((u.z - prevZ) * invDt, -16, 16);
+        const vBlend = Math.min(1, dt * 10);
+        u.moveVx = THREE.MathUtils.lerp(u.moveVx || 0, rawVx, vBlend);
+        u.moveVz = THREE.MathUtils.lerp(u.moveVz || 0, rawVz, vBlend);
+      } else {
+        u.moveVx = 0;
+        u.moveVz = 0;
       }
       const damp = Math.exp(-7.5 * dt);
       u.vx *= damp;
@@ -1391,7 +1436,211 @@ export class BattleEngine {
       }
     }
 
+    // 6. Active Ranged-Fire Evasion: weave obliquely when advancing under fire & flank Flamethrower cones!
+    const facingRangedTarget =
+      targetIsStruct ||
+      target.type === 'elf_archer' ||
+      target.type === 'mage' ||
+      target.type === 'soldier' ||
+      target.type === 'terminator' ||
+      target.type === 'flamethrower' ||
+      target.type === 'tank' ||
+      target.type === 'roman_spearman' ||
+      target.type === 'cyclops';
+
+    if (!targetIsStruct && target.type === 'flamethrower' && dist > 2.2 && dist < 9.8) {
+      // Peel around a Flamethrower's forward jet cone instead of marching straight into the flames!
+      const fDirX = Math.sin(target.facing);
+      const fDirZ = Math.cos(target.facing);
+      const fromFlameX = -nx;
+      const fromFlameZ = -nz;
+      const inCone = fromFlameX * fDirX + fromFlameZ * fDirZ;
+      if (inCone > 0.52) {
+        const cross = fDirX * fromFlameZ - fDirZ * fromFlameX;
+        const side = Math.abs(cross) > 0.08 ? Math.sign(cross) : (u.id % 2 === 0 ? 1 : -1);
+        const perpX = -mz * side;
+        const perpZ = mx * side;
+        const candX = mx * 0.52 + perpX * 0.85;
+        const candZ = mz * 0.52 + perpZ * 0.85;
+        const cLen = Math.hypot(candX, candZ) || 1;
+        const cx = candX / cLen;
+        const cz = candZ / cLen;
+        if (this.nav.getSpotPenalty(u.x + cx * 2.2, u.z + cz * 2.2, u.team) < 6.0) {
+          mx = cx;
+          mz = cz;
+        }
+      }
+    } else if ((u.underRangedFireTimer > 0 || facingRangedTarget) && dist > 3.2 && dist < 25.0) {
+      // Organic serpentine weave makes advancing troops much harder for archers, soldiers, mages & tanks to lead!
+      const agility = this.getUnitAgility(u);
+      const weaveAmp =
+        u.underRangedFireTimer > 0
+          ? 0.24 * agility
+          : 0.14 * agility;
+      const period = 1.05 + (u.id % 5) * 0.14;
+      const wave = Math.sin((this.elapsed / period) * Math.PI * 2 + u.id * 1.73);
+      const perpX = -mz * wave * weaveAmp;
+      const perpZ = mx * wave * weaveAmp;
+      const wx = mx + perpX;
+      const wz = mz + perpZ;
+      const wLen = Math.hypot(wx, wz) || 1;
+      const nwx = wx / wLen;
+      const nwz = wz / wLen;
+      if (this.nav.getSpotPenalty(u.x + nwx * 2.2, u.z + nwz * 2.2, u.team) < 4.5) {
+        mx = nwx;
+        mz = nwz;
+      }
+    }
+
     return { x: mx, z: mz };
+  }
+
+  /**
+   * Returns an agility score controlling dodge burst speed, serpentine weave amplitude, and hitscan jinking.
+   */
+  getUnitAgility(u) {
+    switch (u.type) {
+      case 'bush_baby':
+      case 'cat':
+      case 'unicorn':
+        return 1.48;
+      case 'elf_archer':
+      case 'rat':
+      case 'ant':
+      case 'roman_spearman':
+      case 'soldier':
+      case 'ape':
+        return 1.32;
+      case 'roman':
+      case 'mage':
+      case 'flamethrower':
+      case 'zombie':
+      case 'terminator':
+        return 1.12;
+      default:
+        // Heavy titans & armored vehicles (Tank, T-Rex, Cyclops, Elephant)
+        return 0.84;
+    }
+  }
+
+  /**
+   * Actively detects incoming enemy projectiles (Arrows, Spears, Tank Shells, Cyclops Boulders, Mage Orbs)
+   * and triggers a terrain-safe lateral dodge or blast-radius scatter before impact!
+   * Returns { evaded, urgentAoE } so urgent AoE blasts preempt slow marches while single-target sidesteps
+   * still let armies keep closing distance cleanly.
+   */
+  applyProjectileEvasion(u, stepDt, dt) {
+    const incoming = u.team === 'A' ? this.incomingForA : this.incomingForB;
+    if (incoming.length === 0) return { evaded: false, urgentAoE: false };
+
+    let sumX = 0;
+    let sumZ = 0;
+    let totalW = 0;
+    let urgentAoE = false;
+
+    for (let i = 0; i < incoming.length; i++) {
+      const pr = incoming[i];
+      // Huge AoE artillery/boulders/arcane orbs are spotted early (~0.95s); fast arrows/spears trigger a snappy late sidestep (~0.34s)!
+      if (!pr.isAoE && pr.timeLeft > 0.34) continue;
+      const safeR = pr.dangerRadius + u.def.radius + (pr.isAoE ? 1.0 : 0.9);
+      const ex = u.x - pr.tx;
+      const ez = u.z - pr.tz;
+      const distSq = ex * ex + ez * ez;
+      if (distSq >= safeR * safeR) continue;
+
+      const dist = Math.sqrt(distSq);
+      // Perpendicular to incoming shot line
+      const perpX = -pr.dirZ;
+      const perpZ = pr.dirX;
+      const sideDot = ex * perpX + ez * perpZ;
+      const side = Math.abs(sideDot) > 0.08 ? Math.sign(sideDot) : (u.id % 2 === 0 ? 1 : -1);
+
+      let escX;
+      let escZ;
+      if (pr.isAoE) {
+        // Scatter radially outward from blast epicenter, blended with perpendicular if near center
+        if (dist > 0.45) {
+          escX = (ex / dist) * 0.78 + perpX * side * 0.22;
+          escZ = (ez / dist) * 0.78 + perpZ * side * 0.22;
+        } else {
+          escX = perpX * side;
+          escZ = perpZ * side;
+        }
+        if (pr.timeLeft < 0.85 && dist < safeR * 0.88) urgentAoE = true;
+      } else {
+        // Sharp perpendicular sidestep out of arrow/spear flight path!
+        const radX = dist > 0.25 ? ex / dist : 0;
+        const radZ = dist > 0.25 ? ez / dist : 0;
+        escX = perpX * side * 0.82 + radX * 0.18;
+        escZ = perpZ * side * 0.82 + radZ * 0.18;
+      }
+
+      const eLen = Math.hypot(escX, escZ) || 1;
+      const closeness = 1 - dist / safeR;
+      const timeUrgency = Math.min(2.6, 0.95 / (pr.timeLeft + 0.22));
+      const w = (0.4 + closeness * 1.2) * timeUrgency * (pr.isAoE ? 1.85 : 1.25);
+
+      sumX += (escX / eLen) * w;
+      sumZ += (escZ / eLen) * w;
+      totalW += w;
+    }
+
+    if (totalW <= 0) return { evaded: false, urgentAoE: false };
+
+    const sLen = Math.hypot(sumX, sumZ) || 1;
+    const safeDir = this.nav.getSafeRetreatDir(u.x, u.z, sumX / sLen, sumZ / sLen, u.team);
+    const agility = this.getUnitAgility(u);
+    const dodgeSpeed = u.def.speed * agility * (urgentAoE ? 1.05 : 0.72);
+
+    u.x += safeDir.x * dodgeSpeed * stepDt;
+    u.z += safeDir.z * dodgeSpeed * stepDt;
+    u.walkPhase += stepDt * (dodgeSpeed * 2.5);
+    u.evadeTimer = Math.max(u.evadeTimer, urgentAoE ? 0.55 : 0.42);
+    u.underRangedFireTimer = Math.max(u.underRangedFireTimer, 1.8);
+
+    // Visual dodge lean relative to unit's facing direction
+    const rightX = Math.cos(u.facing);
+    const rightZ = -Math.sin(u.facing);
+    const leanDot = safeDir.x * rightX + safeDir.z * rightZ;
+    u.evadeTilt = leanDot >= 0 ? 1 : -1;
+
+    if (urgentAoE && u.evadeDustCd <= 0) {
+      u.evadeDustCd = 0.48;
+      this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.16, u.z, 0xd9c293, 2);
+    }
+
+    return { evaded: true, urgentAoE };
+  }
+
+  /**
+   * Computes probability of evading an incoming hitscan bullet or plasma bolt based on
+   * lateral velocity perpendicular to the shot line, target size, range, and active dodging!
+   */
+  computeHitscanEvadeChance(target, shotDirX, shotDirZ, dist, maxCap = 0.42) {
+    if (!target || target.garrisonOutpostId || dist <= 3.2) return 0;
+    const perpX = -shotDirZ;
+    const perpZ = shotDirX;
+    const latSpeed = Math.abs((target.moveVx || 0) * perpX + (target.moveVz || 0) * perpZ);
+    if (latSpeed < 0.45 && target.evadeTimer <= 0) return 0;
+
+    const distFactor = THREE.MathUtils.clamp((dist - 3.2) / 13.0, 0, 1);
+    const sizeFactor = THREE.MathUtils.clamp(0.68 / Math.max(0.34, target.def.radius), 0.2, 1.38);
+    const speedTerm = Math.min(0.3, (latSpeed / 7.2) * 0.26);
+    const dodgeBonus = target.evadeTimer > 0 ? 0.14 : 0;
+    const chance = (speedTerm + dodgeBonus) * (0.45 + 0.55 * distFactor) * sizeFactor;
+    return THREE.MathUtils.clamp(chance, 0, maxCap);
+  }
+
+  /**
+   * Marks units in a target zone as under ranged fire so they immediately weave & evade.
+   */
+  alertUnitsUnderFire(enemyTeam, x, z, radius, shooterX, shooterZ) {
+    this.forEachNearby(x, z, radius, (other) => {
+      if (other.team !== enemyTeam || other.garrisonOutpostId) return;
+      other.underRangedFireTimer = Math.max(other.underRangedFireTimer, 2.0);
+      other.rangedThreatX = shooterX;
+      other.rangedThreatZ = shooterZ;
+    });
   }
 
   /**
@@ -1448,6 +1697,23 @@ export class BattleEngine {
         u.walkPhase += stepDt * 7.5;
         return true;
       }
+    }
+
+    // 3. Active Under-Fire Strafe: between reloads, ranged units juke laterally instead of standing as sitting ducks!
+    if (u.underRangedFireTimer > 0 && u.attackTimer > 0.22 && u.type !== 'tank') {
+      const tdx = (u.rangedThreatX ?? target.x) - u.x;
+      const tdz = (u.rangedThreatZ ?? target.z) - u.z;
+      const tDist = Math.hypot(tdx, tdz) || 1;
+      const phaseSign = Math.sin(this.elapsed * 2.7 + u.id * 1.9) >= 0 ? 1 : -1;
+      const rawX = (-tdz / tDist) * phaseSign;
+      const rawZ = (tdx / tDist) * phaseSign;
+      const safe = this.nav.getSafeRetreatDir(u.x, u.z, rawX, rawZ, u.team);
+      const strafeSpd = u.def.speed * 0.72;
+      u.x += safe.x * strafeSpd * stepDt;
+      u.z += safe.z * strafeSpd * stepDt;
+      faceDir(targetAngle);
+      u.walkPhase += stepDt * 8.5;
+      return true;
     }
 
     return false;
@@ -1598,6 +1864,9 @@ export class BattleEngine {
     u.hitFlash = Math.max(0, u.hitFlash - dt * 5.0);
     u.rallyGrace = Math.max(0, u.rallyGrace - dt);
     u.corneredFuryTimer = Math.max(0, u.corneredFuryTimer - dt);
+    u.evadeTimer = Math.max(0, (u.evadeTimer || 0) - dt);
+    u.evadeDustCd = Math.max(0, (u.evadeDustCd || 0) - dt);
+    u.underRangedFireTimer = Math.max(0, (u.underRangedFireTimer || 0) - dt);
     u.outpostCooldown = Math.max(0, (u.outpostCooldown || 0) - dt);
 
     // Keep garrisoned ranged units anchored on their Outpost sniper deck (unless tower collapsed)
@@ -2038,7 +2307,21 @@ export class BattleEngine {
 
     // Terrain movement slowdown (Lake wading & Mud bogs!)
     const terrainMult = garrisonOutpost ? 1.0 : this.getTerrainMoveMultiplier(u, dt);
-    const stepDt = dt * terrainMult;
+    let stepDt = dt * terrainMult;
+
+    // Active Incoming Projectile Evasion: sidestep arrows/spears & scatter out of shell/boulder/orb blast circles!
+    if (!garrisonOutpost) {
+      const evasion = this.applyProjectileEvasion(u, stepDt, dt);
+      if (evasion.urgentAoE) {
+        // Urgent incoming shell/boulder/arcane orb right on top of us — finish diving clear of the blast radius!
+        u.facing = lerpAngle(u.facing, Math.atan2(nx, nz), Math.min(1, dt * 6));
+        return;
+      }
+      if (evasion.evaded) {
+        // Blended lateral dodge: keep advancing/attacking at slightly reduced forward step while juking sideways!
+        stepDt *= 0.65;
+      }
+    }
 
     // Check whether enemies are reachable around obstacles, or walled off by a breachable Stone Wall
     const reachable = garrisonOutpost ? true : this.nav.isReachable(u.team, u.x, u.z);
@@ -2474,8 +2757,8 @@ export class BattleEngine {
       }
 
       if (dist <= effectiveRange && u.attackTimer <= 0) {
-        const leadX = targetIsStruct ? target.x : target.x + (target.vx || 0) * 0.35;
-        const leadZ = targetIsStruct ? target.z : target.z + (target.vz || 0) * 0.35;
+        const leadX = targetIsStruct ? target.x : target.x + (target.moveVx || target.vx || 0) * 0.28;
+        const leadZ = targetIsStruct ? target.z : target.z + (target.moveVz || target.vz || 0) * 0.28;
         this.throwCyclopsBoulder(u, leadX, leadZ);
         this.hotspots.push({ x: leadX, z: leadZ, weight: 2.8 });
       }
@@ -2574,39 +2857,69 @@ export class BattleEngine {
     const sz = u.z + Math.cos(u.facing) * 0.5;
     const sy = getTerrainHeight(u.x, u.z) + (u.yOffset || 0) + 1.05;
     const isStruct = targetIsNest || targetIsOutpost;
-    const tx = isStruct ? target.x : target.x + (target.vx || 0) * 0.2;
-    const tz = isStruct ? target.z : target.z + (target.vz || 0) * 0.2;
+    const tx = isStruct ? target.x : target.x + (target.moveVx || target.vx || 0) * 0.22;
+    const tz = isStruct ? target.z : target.z + (target.moveVz || target.vz || 0) * 0.22;
     const dist = Math.hypot(tx - sx, tz - sz);
     const targetId = target.id;
+    const enemyTeam = u.team === 'A' ? 'B' : 'A';
+
+    if (!isStruct) {
+      target.underRangedFireTimer = Math.max(target.underRangedFireTimer || 0, 2.0);
+      target.rangedThreatX = u.x;
+      target.rangedThreatZ = u.z;
+    }
 
     this.effects.sound.playBow();
     this.effects.spawnProjectile({
       kind: 'arrow',
+      team: u.team,
+      dangerRadius: 1.25,
       sx,
       sy,
       sz,
       tx,
       tz,
-      flightTime: THREE.MathUtils.clamp(dist / 28, 0.18, 0.85),
-      arcHeight: Math.min(3.8, 0.5 + dist * 0.14),
+      flightTime: THREE.MathUtils.clamp(dist / 32, 0.15, 0.72),
+      arcHeight: Math.min(3.5, 0.45 + dist * 0.13),
       onImpact: (ix, iz) => {
         if (targetIsNest) {
           const n = this.nests.find((item) => item.id === targetId && item.alive);
           if (n) this.damageNest(n, u.def.damage * 0.9, u);
+          this.effects.spawnHitPuff(ix, getTerrainHeight(ix, iz) + 0.5, iz, 0xfff0c4, 3);
         } else if (targetIsOutpost) {
           const op = this.terrain.find((item) => item.id === targetId && item.alive && item.type === 'outpost');
           if (op) this.damageTerrain(op, u.def.damage * 0.85, false);
+          this.effects.spawnHitPuff(ix, getTerrainHeight(ix, iz) + 0.5, iz, 0xfff0c4, 3);
         } else {
-          const tgt = this.units.find((e) => e.id === targetId && e.alive && !e.garrisonOutpostId);
-          if (tgt) {
-            const mult = u.def.multipliers[tgt.type] || 1;
-            const dx = tgt.x - sx;
-            const dz = tgt.z - sz;
+          // Real spatial hit detection: units that sidestepped out of the arrow's landing spot cleanly evade it!
+          let hitUnit = null;
+          const primary = this.units.find((e) => e.id === targetId && e.alive && !e.garrisonOutpostId);
+          if (primary && Math.hypot(primary.x - ix, primary.z - iz) <= primary.def.radius + 0.98) {
+            hitUnit = primary;
+          } else {
+            let closestD = Infinity;
+            this.forEachNearby(ix, iz, 2.2, (e) => {
+              if (e.team !== enemyTeam || e.garrisonOutpostId) return;
+              const d = Math.hypot(e.x - ix, e.z - iz);
+              if (d <= e.def.radius + 0.65 && d < closestD) {
+                closestD = d;
+                hitUnit = e;
+              }
+            });
+          }
+
+          if (hitUnit) {
+            const mult = u.def.multipliers[hitUnit.type] || 1;
+            const dx = hitUnit.x - sx;
+            const dz = hitUnit.z - sz;
             const d = Math.hypot(dx, dz) || 1;
-            this.damageUnit(tgt, u.def.damage * mult, u, dx / d, dz / d, u.def.knockback);
+            this.damageUnit(hitUnit, u.def.damage * mult, u, dx / d, dz / d, u.def.knockback);
+            this.effects.spawnHitPuff(ix, getTerrainHeight(ix, iz) + 0.5, iz, 0xfff0c4, 3);
+          } else {
+            // Arrow thudded harmlessly into the grass behind a dodging unit!
+            this.effects.spawnHitPuff(ix, getTerrainHeight(ix, iz) + 0.22, iz, 0x9ec46a, 2);
           }
         }
-        this.effects.spawnHitPuff(ix, getTerrainHeight(ix, iz) + 0.5, iz, 0xfff0c4, 3);
       },
     });
   }
@@ -2618,14 +2931,23 @@ export class BattleEngine {
     const sz = u.z + Math.cos(u.facing) * 0.55;
     const sy = getTerrainHeight(u.x, u.z) + (u.yOffset || 0) + 1.25;
     const isStruct = targetIsNest || targetIsOutpost;
-    const tx = isStruct ? target.x : target.x + (target.vx || 0) * 0.22;
-    const tz = isStruct ? target.z : target.z + (target.vz || 0) * 0.22;
+    const tx = isStruct ? target.x : target.x + (target.moveVx || target.vx || 0) * 0.2;
+    const tz = isStruct ? target.z : target.z + (target.moveVz || target.vz || 0) * 0.2;
     const dist = Math.hypot(tx - sx, tz - sz);
     const targetId = target.id;
+    const enemyTeam = u.team === 'A' ? 'B' : 'A';
+
+    if (!isStruct) {
+      target.underRangedFireTimer = Math.max(target.underRangedFireTimer || 0, 2.0);
+      target.rangedThreatX = u.x;
+      target.rangedThreatZ = u.z;
+    }
 
     this.effects.sound.playBow();
     this.effects.spawnProjectile({
       kind: 'spear',
+      team: u.team,
+      dangerRadius: 1.4,
       sx,
       sy,
       sz,
@@ -2637,20 +2959,41 @@ export class BattleEngine {
         if (targetIsNest) {
           const n = this.nests.find((item) => item.id === targetId && item.alive);
           if (n) this.damageNest(n, u.def.throwDamage * 1.05, u);
+          this.effects.spawnHitPuff(ix, getTerrainHeight(ix, iz) + 0.5, iz, 0xe2e8f0, 4);
         } else if (targetIsOutpost) {
           const op = this.terrain.find((item) => item.id === targetId && item.alive && item.type === 'outpost');
           if (op) this.damageTerrain(op, u.def.throwDamage * 0.95, false);
+          this.effects.spawnHitPuff(ix, getTerrainHeight(ix, iz) + 0.5, iz, 0xe2e8f0, 4);
         } else {
-          const tgt = this.units.find((e) => e.id === targetId && e.alive && !e.garrisonOutpostId);
-          if (tgt) {
-            const mult = u.def.multipliers[tgt.type] || 1;
-            const dx = tgt.x - sx;
-            const dz = tgt.z - sz;
+          // Real spatial hit detection: agile units can sidestep incoming javelins!
+          let hitUnit = null;
+          const primary = this.units.find((e) => e.id === targetId && e.alive && !e.garrisonOutpostId);
+          if (primary && Math.hypot(primary.x - ix, primary.z - iz) <= primary.def.radius + 1.05) {
+            hitUnit = primary;
+          } else {
+            let closestD = Infinity;
+            this.forEachNearby(ix, iz, 2.3, (e) => {
+              if (e.team !== enemyTeam || e.garrisonOutpostId) return;
+              const d = Math.hypot(e.x - ix, e.z - iz);
+              if (d <= e.def.radius + 0.75 && d < closestD) {
+                closestD = d;
+                hitUnit = e;
+              }
+            });
+          }
+
+          if (hitUnit) {
+            const mult = u.def.multipliers[hitUnit.type] || 1;
+            const dx = hitUnit.x - sx;
+            const dz = hitUnit.z - sz;
             const d = Math.hypot(dx, dz) || 1;
-            this.damageUnit(tgt, u.def.throwDamage * mult, u, dx / d, dz / d, u.def.knockback * 1.3);
+            this.damageUnit(hitUnit, u.def.throwDamage * mult, u, dx / d, dz / d, u.def.knockback * 1.3);
+            this.effects.spawnHitPuff(ix, getTerrainHeight(ix, iz) + 0.5, iz, 0xe2e8f0, 4);
+          } else {
+            // Spear planted harmlessly in the turf!
+            this.effects.spawnHitPuff(ix, getTerrainHeight(ix, iz) + 0.25, iz, 0xb8a98a, 3);
           }
         }
-        this.effects.spawnHitPuff(ix, getTerrainHeight(ix, iz) + 0.5, iz, 0xe2e8f0, 4);
       },
     });
   }
@@ -2661,19 +3004,22 @@ export class BattleEngine {
     const sx = u.x + Math.sin(u.facing) * 0.5;
     const sz = u.z + Math.cos(u.facing) * 0.5;
     const sy = getTerrainHeight(u.x, u.z) + (u.yOffset || 0) + 1.65;
-    const tx = targetIsStruct ? target.x : target.x + (target.vx || 0) * 0.25;
-    const tz = targetIsStruct ? target.z : target.z + (target.vz || 0) * 0.25;
+    const tx = (targetIsStruct ? target.x : target.x + (target.moveVx || target.vx || 0) * 0.24) + (Math.random() - 0.5) * 0.6;
+    const tz = (targetIsStruct ? target.z : target.z + (target.moveVz || target.vz || 0) * 0.24) + (Math.random() - 0.5) * 0.6;
     const dist = Math.hypot(tx - sx, tz - sz);
 
+    this.alertUnitsUnderFire(u.team === 'A' ? 'B' : 'A', tx, tz, u.def.splashRadius + 2.2, u.x, u.z);
     this.effects.sound.playMagicCast();
     this.effects.spawnHitPuff(sx, sy, sz, 0x6bf7ff, 5);
     this.effects.spawnProjectile({
       kind: 'magic',
+      team: u.team,
+      dangerRadius: u.def.splashRadius + 0.55,
       sx,
       sy,
       sz,
-      tx: tx + (Math.random() - 0.5) * 0.6,
-      tz: tz + (Math.random() - 0.5) * 0.6,
+      tx,
+      tz,
       flightTime: THREE.MathUtils.clamp(dist / 18, 0.28, 1.05),
       arcHeight: Math.min(4.6, 1.0 + dist * 0.18),
       onImpact: (ix, iz) => this.detonateArcaneSplash(u, ix, iz, u.def.splashRadius, u.def.damage),
@@ -2740,23 +3086,49 @@ export class BattleEngine {
 
     const ty = getTerrainHeight(target.x, target.z) + (isOutpost ? 2.1 : isNest ? 0.65 : target.def.height * 0.55);
 
-    this.effects.spawnPlasmaBeam(sx, sy, sz, target.x, ty, target.z);
-    this.effects.spawnHitPuff(target.x, ty, target.z, 0xff4b8b, 4);
-
     if (isNest) {
+      this.effects.spawnPlasmaBeam(sx, sy, sz, target.x, ty, target.z);
+      this.effects.spawnHitPuff(target.x, ty, target.z, 0xff4b8b, 4);
       this.damageNest(target, u.def.damage * 1.1, u);
       return;
     }
     if (isOutpost) {
+      this.effects.spawnPlasmaBeam(sx, sy, sz, target.x, ty, target.z);
+      this.effects.spawnHitPuff(target.x, ty, target.z, 0xff4b8b, 4);
       this.damageTerrain(target, u.def.damage * 1.15, true);
       return;
     }
 
-    const mult = u.def.multipliers[target.type] || 1;
     const dx = target.x - u.x;
     const dz = target.z - u.z;
     const d = Math.hypot(dx, dz) || 1;
-    this.damageUnit(target, u.def.damage * mult, u, dx / d, dz / d, u.def.knockback, { isFire: true });
+    const dirX = dx / d;
+    const dirZ = dz / d;
+
+    target.underRangedFireTimer = Math.max(target.underRangedFireTimer || 0, 2.0);
+    target.rangedThreatX = u.x;
+    target.rangedThreatZ = u.z;
+
+    const evadeChance = this.computeHitscanEvadeChance(target, dirX, dirZ, d, 0.34);
+    if (evadeChance > 0 && Math.random() < evadeChance) {
+      // Target juked the incoming plasma bolt — beam zips past into the grass!
+      const side = Math.random() > 0.5 ? 1 : -1;
+      const missOff = target.def.radius + 0.65 + Math.random() * 0.45;
+      const mx = target.x - dirZ * side * missOff + dirX * 0.9;
+      const mz = target.z + dirX * side * missOff + dirZ * 0.9;
+      const my = getTerrainHeight(mx, mz) + 0.25;
+      this.effects.spawnPlasmaBeam(sx, sy, sz, mx, my, mz);
+      this.effects.spawnHitPuff(mx, my, mz, 0xff4b8b, 2);
+      target.evadeTimer = Math.max(target.evadeTimer || 0, 0.38);
+      target.evadeTilt = -side;
+      return;
+    }
+
+    this.effects.spawnPlasmaBeam(sx, sy, sz, target.x, ty, target.z);
+    this.effects.spawnHitPuff(target.x, ty, target.z, 0xff4b8b, 4);
+
+    const mult = u.def.multipliers[target.type] || 1;
+    this.damageUnit(target, u.def.damage * mult, u, dirX, dirZ, u.def.knockback, { isFire: true });
   }
 
   fireFlamethrowerCone(u, nx, nz, enemyUnits, enemyNests, rangeMult = 1.0) {
@@ -2825,18 +3197,23 @@ export class BattleEngine {
     const sx = u.x + Math.sin(u.turretAngle) * 2.1;
     const sz = u.z + Math.cos(u.turretAngle) * 2.1;
     const sy = getTerrainHeight(u.x, u.z) + 1.45;
-    const dist = Math.hypot(tx - sx, tz - sz);
+    const aimX = tx + (Math.random() - 0.5) * 0.8;
+    const aimZ = tz + (Math.random() - 0.5) * 0.8;
+    const dist = Math.hypot(aimX - sx, aimZ - sz);
 
+    this.alertUnitsUnderFire(u.team === 'A' ? 'B' : 'A', aimX, aimZ, u.def.splashRadius + 2.5, u.x, u.z);
     this.effects.spawnHitPuff(sx, sy, sz, 0xffe49a, 6);
     this.effects.sound.playExplosion();
 
     this.effects.spawnProjectile({
       kind: 'shell',
+      team: u.team,
+      dangerRadius: u.def.splashRadius + 0.65,
       sx,
       sy,
       sz,
-      tx: tx + (Math.random() - 0.5) * 0.8,
-      tz: tz + (Math.random() - 0.5) * 0.8,
+      tx: aimX,
+      tz: aimZ,
       flightTime: THREE.MathUtils.clamp(dist / 30, 0.28, 1.05),
       arcHeight: Math.min(4.6, dist * 0.14),
       onImpact: (ix, iz) => this.detonateSplash(u, ix, iz, u.def.splashRadius, u.def.damage, false),
@@ -2850,15 +3227,21 @@ export class BattleEngine {
     const sx = u.x - Math.cos(u.facing) * 1.1;
     const sz = u.z + Math.sin(u.facing) * 1.1;
     const sy = getTerrainHeight(u.x, u.z) + 3.1;
-    const dist = Math.hypot(tx - sx, tz - sz);
+    const aimX = tx + (Math.random() - 0.5) * 0.9;
+    const aimZ = tz + (Math.random() - 0.5) * 0.9;
+    const dist = Math.hypot(aimX - sx, aimZ - sz);
+
+    this.alertUnitsUnderFire(u.team === 'A' ? 'B' : 'A', aimX, aimZ, u.def.boulderRadius + 2.2, u.x, u.z);
 
     this.effects.spawnProjectile({
       kind: 'boulder',
+      team: u.team,
+      dangerRadius: u.def.boulderRadius + 0.6,
       sx,
       sy,
       sz,
-      tx: tx + (Math.random() - 0.5) * 0.9,
-      tz: tz + (Math.random() - 0.5) * 0.9,
+      tx: aimX,
+      tz: aimZ,
       flightTime: THREE.MathUtils.clamp(dist / 15, 0.45, 1.05),
       arcHeight: Math.min(5.2, 1.6 + dist * 0.24),
       onImpact: (ix, iz) => this.detonateSplash(u, ix, iz, u.def.boulderRadius, u.def.boulderDamage, true),
@@ -3172,6 +3555,42 @@ export class BattleEngine {
 
     const ty = getTerrainHeight(target.x, target.z) + (isOutpost ? 2.1 : isNest ? 0.65 : target.def.height * 0.55);
 
+    if (isNest) {
+      this.effects.spawnTracer(sx, sy, sz, target.x, ty, target.z);
+      this.damageNest(target, u.def.damage * 1.15, u);
+      return;
+    }
+    if (isOutpost) {
+      this.effects.spawnTracer(sx, sy, sz, target.x, ty, target.z);
+      this.damageTerrain(target, u.def.damage * 0.85, false);
+      return;
+    }
+
+    const dx = target.x - u.x;
+    const dz = target.z - u.z;
+    const d = Math.hypot(dx, dz) || 1;
+    const dirX = dx / d;
+    const dirZ = dz / d;
+
+    target.underRangedFireTimer = Math.max(target.underRangedFireTimer || 0, 2.0);
+    target.rangedThreatX = u.x;
+    target.rangedThreatZ = u.z;
+
+    const evadeChance = this.computeHitscanEvadeChance(target, dirX, dirZ, d, 0.42);
+    if (evadeChance > 0 && Math.random() < evadeChance) {
+      // Bullet tracer zips cleanly past the evading unit into the grass!
+      const side = Math.random() > 0.5 ? 1 : -1;
+      const missOff = target.def.radius + 0.6 + Math.random() * 0.5;
+      const mx = target.x - dirZ * side * missOff + dirX * 1.0;
+      const mz = target.z + dirX * side * missOff + dirZ * 1.0;
+      const my = getTerrainHeight(mx, mz) + 0.22;
+      this.effects.spawnTracer(sx, sy, sz, mx, my, mz);
+      this.effects.spawnHitPuff(mx, my, mz, 0xb8a98a, 2);
+      target.evadeTimer = Math.max(target.evadeTimer || 0, 0.38);
+      target.evadeTilt = -side;
+      return;
+    }
+
     this.effects.spawnTracer(
       sx,
       sy,
@@ -3181,21 +3600,9 @@ export class BattleEngine {
       target.z + (Math.random() - 0.5) * 0.25
     );
 
-    if (isNest) {
-      this.damageNest(target, u.def.damage * 1.15, u);
-      return;
-    }
-    if (isOutpost) {
-      this.damageTerrain(target, u.def.damage * 0.85, false);
-      return;
-    }
-
     const mult = u.def.multipliers[target.type] || 1;
     const dmg = u.def.damage * mult;
-    const dx = target.x - u.x;
-    const dz = target.z - u.z;
-    const d = Math.hypot(dx, dz) || 1;
-    this.damageUnit(target, dmg, u, dx / d, dz / d, u.def.knockback);
+    this.damageUnit(target, dmg, u, dirX, dirZ, u.def.knockback);
   }
 
   performMeleeAttack(u, target, targetIsNest, targetIsOutpost, allies, enemyUnits, enemyNests, nx, nz) {
@@ -3804,16 +4211,20 @@ export class BattleEngine {
       u.type === 'ant' || u.type === 'rat' ? 0.06 :
       u.type === 'trex' || u.type === 'cyclops' || u.type === 'ape' || u.type === 'elephant' ? 0.14 :
       u.type === 'unicorn' || u.type === 'cat' ? 0.16 : 0.09;
-    const panicBoost = u.fleeTimer > 0 ? 1.45 : 1.0;
+    const panicBoost = u.fleeTimer > 0 ? 1.45 : u.evadeTimer > 0 ? 1.28 : 1.0;
     const hop = Math.abs(Math.sin(u.walkPhase)) * hopAmp * panicBoost;
 
     root.position.set(u.x, baseY + hop, u.z);
     root.rotation.y = u.facing;
 
+    const dodgeLean =
+      u.evadeTimer > 0 && u.type !== 'tank'
+        ? (u.evadeTilt || 1) * 0.26 * Math.min(1, u.evadeTimer * 2.4)
+        : 0;
     parts.body.rotation.z =
-      u.type === 'tank'
+      (u.type === 'tank'
         ? Math.sin(u.walkPhase) * 0.025
-        : Math.sin(u.walkPhase) * (u.fleeTimer > 0 ? 0.2 : u.type === 'zombie' ? 0.16 : 0.08);
+        : Math.sin(u.walkPhase) * (u.fleeTimer > 0 ? 0.2 : u.type === 'zombie' ? 0.16 : 0.08)) + dodgeLean;
 
     // Expressive universal attack lunge / recoil + per-unit signature attack animation!
     const atkArc = Math.sin(u.attackAnim * Math.PI);
