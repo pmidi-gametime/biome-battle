@@ -61,6 +61,7 @@ export class TerrainNavigator {
     this.mudMask = new Uint8Array(TOTAL);
     this.baseCost = new Float32Array(TOTAL);
     this.breachCost = new Float32Array(TOTAL);
+    this.teamCost = new Float32Array(TOTAL);
 
     // Pre-allocated binary min-heap for zero-GC Dijkstra
     this.heapIdx = new Int32Array(TOTAL * 4);
@@ -299,9 +300,85 @@ export class TerrainNavigator {
     }
   }
 
+  /**
+   * Builds a per-team dynamic tactical cost map combining static terrain with:
+   *  - Friendly Fort defense auras (preferred cover corridors -> 0.62x cost)
+   *  - Contested / Neutral Forts (mild strategic attraction -> 0.85x cost)
+   *  - Enemy-occupied Outpost 2x-range kill-zones (high danger penalty so troops skirt/flank!)
+   */
+  buildTeamTacticalCost(teamKey) {
+    const out = this.teamCost;
+    out.set(this.baseCost);
+
+    const hasForts = this.forts.length > 0;
+    const hasOutposts = this.outposts.length > 0;
+    if (!hasForts && !hasOutposts) return out;
+
+    // 1. Enemy-occupied Outpost kill-zones: penalize open ground inside enemy 2x sniper range
+    for (let i = 0; i < this.outposts.length; i++) {
+      const op = this.outposts[i];
+      if (!op.alive || !op.owner || op.owner === teamKey || op.occupants.length === 0) continue;
+      const threatR = op.threatRange || 24;
+      const dangerMax = Math.min(2.7, 0.9 + op.occupants.length * 0.24);
+
+      const cMin = this.worldToCol(op.x - threatR);
+      const cMax = this.worldToCol(op.x + threatR);
+      const rMin = this.worldToRow(op.z - threatR);
+      const rMax = this.worldToRow(op.z + threatR);
+
+      for (let r = rMin; r <= rMax; r++) {
+        const cz = this.cellCenterZ(r);
+        const dz = cz - op.z;
+        const rowOff = r * COLS;
+        for (let c = cMin; c <= cMax; c++) {
+          const idx = rowOff + c;
+          if (out[idx] >= INF * 0.5) continue;
+          const cx = this.cellCenterX(c);
+          const d = Math.hypot(cx - op.x, dz);
+          // Leave the immediate base assault ring (<4.8u) unpenalized so attackers finish storming the tower
+          if (d >= 4.8 && d <= threatR) {
+            const intensity = 0.42 + 0.58 * (1 - d / threatR);
+            out[idx] += dangerMax * intensity;
+          }
+        }
+      }
+    }
+
+    // 2. Fort defense auras: friendly Forts provide 35% damage reduction (cut cost & kill-zone exposure!)
+    for (let i = 0; i < this.forts.length; i++) {
+      const f = this.forts[i];
+      if (!f.alive) continue;
+      const auraR = f.def.auraRadius || 7.2;
+      const isFriendly = f.owner === teamKey;
+      const mult = isFriendly ? 0.56 : 0.84;
+
+      const cMin = this.worldToCol(f.x - auraR);
+      const cMax = this.worldToCol(f.x + auraR);
+      const rMin = this.worldToRow(f.z - auraR);
+      const rMax = this.worldToRow(f.z + auraR);
+
+      for (let r = rMin; r <= rMax; r++) {
+        const cz = this.cellCenterZ(r);
+        const dz = cz - f.z;
+        const rowOff = r * COLS;
+        for (let c = cMin; c <= cMax; c++) {
+          const idx = rowOff + c;
+          if (out[idx] >= INF * 0.5) continue;
+          const cx = this.cellCenterX(c);
+          if (Math.hypot(cx - f.x, dz) <= auraR) {
+            out[idx] = Math.max(0.55, out[idx] * mult);
+          }
+        }
+      }
+    }
+
+    return out;
+  }
+
   computeTeamField(teamKey, allies, enemyUnits, enemyNests) {
     const field = this.fields[teamKey];
-    this.runDijkstra(field.dist, this.baseCost, enemyUnits, enemyNests, false);
+    const costMap = this.buildTeamTacticalCost(teamKey);
+    this.runDijkstra(field.dist, costMap, enemyUnits, enemyNests, false);
     this.computeGradients(field.dist, field.dirX, field.dirZ, false);
 
     // Check if any allied unit is completely walled off from all enemies
@@ -611,9 +688,10 @@ export class TerrainNavigator {
   }
 
   /**
-   * Evaluates terrain desirability penalty at (x, z) for kiting, retreating, and flanking.
+   * Evaluates terrain + tactical desirability penalty at (x, z) for kiting, retreating, and flanking.
+   * When teamKey is provided, also avoids enemy Outpost 2x kill-zones and rewards friendly Fort cover!
    */
-  getSpotPenalty(x, z) {
+  getSpotPenalty(x, z, teamKey = null) {
     // Strong border aversion so kiting/fleeing units curve along the arena instead of pinning themselves in corners
     let penalty = 0;
     const edgeX = ARENA.HALF_W - 2.4;
@@ -627,14 +705,43 @@ export class TerrainNavigator {
     if (this.wallMask[idx] || this.lakeMask[idx]) penalty += 36;
     else if (this.treeMask[idx]) penalty += 7.5;
     if (this.mudMask[idx]) penalty += 4.5;
+
+    if (teamKey) {
+      // Strongly prefer staying INSIDE a friendly Fort's 35% defense aura!
+      let insideFriendlyFort = false;
+      for (let i = 0; i < this.forts.length; i++) {
+        const f = this.forts[i];
+        if (!f.alive || f.owner !== teamKey) continue;
+        const r = f.def.auraRadius || 7.2;
+        if (Math.hypot(x - f.x, z - f.z) <= r - 0.5) {
+          insideFriendlyFort = true;
+          penalty -= 4.2;
+          break;
+        }
+      }
+
+      // Penalize standing inside an enemy Outpost's 2x firing range (encourages backing out of range!)
+      for (let i = 0; i < this.outposts.length; i++) {
+        const op = this.outposts[i];
+        if (!op.alive || !op.owner || op.owner === teamKey || op.occupants.length === 0) continue;
+        const threatR = op.threatRange || 24;
+        const d = Math.hypot(x - op.x, z - op.z);
+        if (d <= threatR) {
+          const basePen = (2.8 + op.occupants.length * 0.45) * (0.45 + 0.55 * (1 - d / threatR));
+          penalty += insideFriendlyFort ? basePen * 0.45 : basePen;
+        }
+      }
+    }
+
     return penalty;
   }
 
   /**
    * Picks the best safe retreat / kiting / fleeing direction that moves away from threat
-   * without backing blindly into Stone Walls, Lakes, Mud Bogs, Trees, or arena corners!
+   * without backing blindly into Stone Walls, Lakes, Mud Bogs, Trees, enemy Outpost fire, or corners —
+   * and naturally hugs friendly Fort defense auras when nearby!
    */
-  getSafeRetreatDir(x, z, awayX, awayZ) {
+  getSafeRetreatDir(x, z, awayX, awayZ, teamKey = null) {
     const baseAngle = Math.atan2(awayZ, awayX);
     let bestScore = -Infinity;
     let bestX = awayX;
@@ -646,10 +753,10 @@ export class TerrainNavigator {
       const dx = Math.cos(ang);
       const dz = Math.sin(ang);
 
-      // Prefer staying aligned with retreat direction, penalized by obstacles at near & mid lookahead
-      const pNear = this.getSpotPenalty(x + dx * 1.7, z + dz * 1.7);
-      const pMid = this.getSpotPenalty(x + dx * 3.4, z + dz * 3.4);
-      const score = Math.cos(offset) * 10 - pNear * 1.15 - pMid * 0.55;
+      // Prefer staying aligned with retreat direction, penalized by obstacles & Outpost fire
+      const pNear = this.getSpotPenalty(x + dx * 1.7, z + dz * 1.7, teamKey);
+      const pMid = this.getSpotPenalty(x + dx * 3.6, z + dz * 3.6, teamKey);
+      const score = Math.cos(offset) * 10 - pNear * 1.15 - pMid * 0.6;
 
       if (score > bestScore) {
         bestScore = score;
@@ -658,6 +765,110 @@ export class TerrainNavigator {
       }
     }
 
+    return { x: bestX, z: bestZ };
+  }
+
+  /**
+   * Returns the most dangerous enemy-occupied Outpost whose 2x firing range currently covers (x, z), or null.
+   */
+  getEnemyOutpostThreat(teamKey, x, z) {
+    if (this.outposts.length === 0) return null;
+    let best = null;
+    let bestScore = 0;
+    for (let i = 0; i < this.outposts.length; i++) {
+      const op = this.outposts[i];
+      if (!op.alive || !op.owner || op.owner === teamKey || op.occupants.length === 0) continue;
+      const threatR = op.threatRange || 24;
+      const dx = x - op.x;
+      const dz = z - op.z;
+      const dist = Math.hypot(dx, dz) || 0.001;
+      if (dist <= threatR + 1.0) {
+        const severity = op.occupants.length * (1.2 - Math.min(1, dist / (threatR + 2)));
+        if (severity > bestScore) {
+          bestScore = severity;
+          best = {
+            outpost: op,
+            dist,
+            threatRange: threatR,
+            nx: dx / dist, // vector pointing AWAY from enemy outpost
+            nz: dz / dist,
+            count: op.occupants.length,
+          };
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Finds the best nearby tactical Fort:
+   *  - mode = 'friendly': owned by teamKey (for 35% defense cover)
+   *  - mode = 'contest': neutral or enemy-held (for capturing / flipping)
+   */
+  findTacticalFort(teamKey, x, z, maxDist = 14.0, mode = 'friendly') {
+    if (this.forts.length === 0) return null;
+    let best = null;
+    let bestD = maxDist;
+    for (let i = 0; i < this.forts.length; i++) {
+      const f = this.forts[i];
+      if (!f.alive) continue;
+      if (mode === 'friendly' && f.owner !== teamKey) continue;
+      if (mode === 'contest' && f.owner === teamKey) continue;
+      const d = Math.hypot(f.x - x, f.z - z);
+      if (d < bestD && !this.hasWallBetween(x, z, f.x, f.z)) {
+        bestD = d;
+        best = f;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Computes a smart flanking/evasive maneuver when exposed to an enemy Outpost's 2x range:
+   *  - Prefers ducking toward a nearby friendly Fort (35% defense buff)
+   *  - Otherwise curves obliquely around the kill-zone rim to escape range or reach a better attack angle!
+   */
+  getOutpostFlankDir(teamKey, x, z, goalX, goalZ, threat, sideSign = 1) {
+    // 1. If a friendly Fort is close and offers 35% defense shield, curve right into its aura!
+    const safeFort = this.findTacticalFort(teamKey, x, z, 11.5, 'friendly');
+    if (safeFort) {
+      const fd = Math.hypot(safeFort.x - x, safeFort.z - z);
+      if (fd > 3.6) {
+        return this.getPointSteer(x, z, safeFort.x, safeFort.z);
+      }
+    }
+
+    // 2. Choose best oblique angle balancing progress toward goal vs stepping out of Outpost kill-zone
+    const gdx = goalX - x;
+    const gdz = goalZ - z;
+    const gDist = Math.hypot(gdx, gdz) || 0.001;
+    const gnx = gdx / gDist;
+    const gnz = gdz / gDist;
+    const baseAngle = Math.atan2(gnz, gnx);
+
+    const offsets = [0.55 * sideSign, -0.55 * sideSign, 1.05 * sideSign, -1.05 * sideSign, 0];
+    let bestScore = -Infinity;
+    let bestX = gnx;
+    let bestZ = gnz;
+
+    for (let i = 0; i < offsets.length; i++) {
+      const off = offsets[i];
+      const ang = baseAngle + off;
+      const cx = Math.cos(ang);
+      const cz = Math.sin(ang);
+      const nx = x + cx * 3.0;
+      const nz = z + cz * 3.0;
+      const pen = this.getSpotPenalty(nx, nz, teamKey);
+      // Bonus for moving closer to the rim / outside the enemy Outpost's firing radius
+      const nextOpDist = Math.hypot(nx - threat.outpost.x, nz - threat.outpost.z);
+      const rangeRelief = (nextOpDist - threat.dist) * 1.1;
+      const score = Math.cos(off) * 7.5 + rangeRelief - pen * 1.1;
+      if (score > bestScore) {
+        bestScore = score;
+        bestX = cx;
+        bestZ = cz;
+      }
+    }
     return { x: bestX, z: bestZ };
   }
 

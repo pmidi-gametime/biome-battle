@@ -605,11 +605,11 @@ export const TERRAIN_DEFS = {
     category: 'terrain',
     role: 'Obstacle • Cover',
     radius: 1.35,
-    hp: 260,
+    hp: 520,
     brushSpacing: 2.15,
     brushRadius: 1.5,
     cursorColor: 0x8b95a5,
-    shortDesc: 'Blocks infantry & direct gunfire; Tanks, Cyclopses & Mages can blast through!',
+    shortDesc: 'Reinforced stone cover blocking infantry & direct gunfire; takes heavy siege fire to breach!',
   },
   lake: {
     id: 'lake',

@@ -878,11 +878,19 @@ export class BattleEngine {
         if (t.model.flag) {
           t.model.flag.rotation.y = Math.sin(this.elapsed * 5.2 + t.id) * 0.25;
         }
-        // Prune dead or exited occupants
+        // Prune dead or exited occupants & compute live 2x threat range for enemy tactical evasion!
+        let maxThreatRange = 0;
+        const rangeMult = t.def.rangeMult || 2.0;
         for (let k = t.occupants.length - 1; k >= 0; k--) {
           const occ = this.units.find((u) => u.id === t.occupants[k] && u.alive && u.garrisonOutpostId === t.id);
-          if (!occ) t.occupants.splice(k, 1);
+          if (!occ) {
+            t.occupants.splice(k, 1);
+          } else {
+            const r = occ.def.attackRange * rangeMult;
+            if (r > maxThreatRange) maxThreatRange = r;
+          }
         }
+        t.threatRange = maxThreatRange;
         if (t.occupants.length === 0 && t.owner !== null) {
           t.owner = null;
           if (t.model.flagMat) t.model.flagMat.color.setHex(0xefe6d0);
@@ -1072,24 +1080,62 @@ export class BattleEngine {
   }
 
   /**
-   * Computes terrain-aware tactical movement direction (mx, mz) toward (targetX, targetZ):
-   * - Uses direct vector when clear & unobstructed for crisp melee responsiveness
-   * - Smoothly follows weighted Dijkstra flow field around Stone Walls, Trees, Lakes & Mud Bogs
+   * Computes terrain-aware & tactical movement direction (mx, mz) toward target:
+   * - Respects impassable Lakes, Stone Walls, Trees & Mud Bogs via per-team flow field
+   * - Understands Enemy Outpost 2x sniper kill-zones: skirts outside range, ducks through friendly Forts,
+   *   and executes oblique flanking approaches instead of marching blindly down firing lanes
+   * - Captures/contests nearby neutral or enemy Forts for the 35% defense buff
    * - Applies unit-role tactics: Roman shield-wall cohesion & Cavalry/Flanker wide sweeps
    */
-  computeTacticalAdvance(u, target, targetIsNest, nx, nz, dist, reachable) {
+  computeTacticalAdvance(u, target, targetIsStruct, nx, nz, dist, reachable, outpostThreat = null) {
     let mx = nx;
     let mz = nz;
 
+    const attackingThisOutpost = outpostThreat && targetIsStruct && target.id === outpostThreat.outpost.id;
+
+    // 1. Strategic Fort Capture: nearby infantry/vanguard push into unclaimed/enemy Forts for the 35% defense aura!
+    if (
+      this.nav.forts.length > 0 &&
+      dist > 5.0 &&
+      !attackingThisOutpost &&
+      (u.type === 'roman' ||
+        u.type === 'roman_spearman' ||
+        u.type === 'ape' ||
+        u.type === 'elephant' ||
+        u.type === 'unicorn' ||
+        u.type === 'zombie' ||
+        u.type === 'cat' ||
+        u.type === 'bush_baby')
+    ) {
+      // Under enemy Outpost fire, ALL eligible units prioritize grabbing a nearby Fort; otherwise ~65% contest it
+      const contestFort =
+        outpostThreat || u.id % 3 !== 0
+          ? this.nav.findTacticalFort(u.team, u.x, u.z, outpostThreat ? 15.5 : 12.5, 'contest')
+          : null;
+      if (contestFort) {
+        const fDist = Math.hypot(contestFort.x - u.x, contestFort.z - u.z);
+        if (fDist > 3.2 && fDist < dist * 1.05) {
+          const fSteer = this.nav.getPointSteer(u.x, u.z, contestFort.x, contestFort.z);
+          return fSteer;
+        }
+      }
+    }
+
+    // 2. Terrain & Outpost/Fort Flow-Field Navigation
     if (this.nav.hasTerrain) {
-      // Close melee (<3.2u) with no wall between charges straight in; otherwise respect walls, lakes, mud & trees
       const avoidHazards = dist > 3.2;
-      const straightClear = this.nav.hasClearPath(u.x, u.z, target.x, target.z, avoidHazards);
+      // When inside an enemy Outpost's 2x kill-zone, force tactical flow-field/flank routing instead of naive straight-line march!
+      const straightClear = !outpostThreat && this.nav.hasClearPath(u.x, u.z, target.x, target.z, avoidHazards);
       if (!straightClear) {
         const flow = this.nav.sampleFlow(u.team, u.x, u.z, !reachable);
         if (flow) {
           mx = flow.x;
           mz = flow.z;
+        } else if (outpostThreat) {
+          const sideSign = u.id % 2 === 0 ? 1 : -1;
+          const flank = this.nav.getOutpostFlankDir(u.team, u.x, u.z, target.x, target.z, outpostThreat, sideSign);
+          mx = flank.x;
+          mz = flank.z;
         } else {
           const steer = this.nav.getPointSteer(u.x, u.z, target.x, target.z);
           mx = steer.x;
@@ -1098,7 +1144,18 @@ export class BattleEngine {
       }
     }
 
-    // Tactical Formation: Roman Legionnaires subtly cohere with nearby advancing allied Romans
+    // 3. Oblique Flank Maneuver when closing under enemy Outpost 2x fire (duck through friendly Fort or flank!)
+    if (outpostThreat && dist > 4.5 && !this.isInFriendlyFort(u)) {
+      const sideSign = u.id % 2 === 0 ? 1 : -1;
+      const flank = this.nav.getOutpostFlankDir(u.team, u.x, u.z, target.x, target.z, outpostThreat, sideSign);
+      mx = mx * 0.45 + flank.x * 0.55;
+      mz = mz * 0.45 + flank.z * 0.55;
+      const mLen = Math.hypot(mx, mz) || 1;
+      mx /= mLen;
+      mz /= mLen;
+    }
+
+    // 4. Tactical Formation: Roman Legionnaires subtly cohere with nearby advancing allied Romans
     if (u.type === 'roman' && dist > 3.0) {
       let cx = 0;
       let cz = 0;
@@ -1124,9 +1181,9 @@ export class BattleEngine {
       }
     }
 
-    // Tactical Flanking: Fast cavalry & flankers sweep wide around frontlines when raiding ranged backliners
+    // 5. Tactical Flanking: Fast cavalry & flankers sweep wide around frontlines when raiding ranged backliners
     if (
-      !targetIsNest &&
+      !targetIsStruct &&
       (u.type === 'unicorn' || u.type === 'bush_baby' || u.type === 'cat') &&
       dist > 5.0 &&
       dist < 22.0 &&
@@ -1138,14 +1195,72 @@ export class BattleEngine {
       const fLen = Math.hypot(flankX, flankZ) || 1;
       const fx = flankX / fLen;
       const fz = flankZ / fLen;
-      // Only take the wide flank arc if the flanking lane is clean dry grass
-      if (this.nav.getSpotPenalty(u.x + fx * 2.5, u.z + fz * 2.5) < 2.0) {
+      if (this.nav.getSpotPenalty(u.x + fx * 2.5, u.z + fz * 2.5, u.team) < 2.0) {
         mx = fx;
         mz = fz;
       }
     }
 
     return { x: mx, z: mz };
+  }
+
+  /**
+   * Smart ranged repositioning while in combat around Forts & enemy Outposts:
+   *  1) Steps INSIDE a nearby friendly Fort (35% defense buff) if close and target remains in range (or under Outpost fire)
+   *  2) Steps OUT of an enemy Outpost's 2x sniper range when out-ranged or exposed while fighting ground foes
+   *  3) Maneuvers obliquely to a stronger firing position instead of standing still in an Outpost kill-zone!
+   * Returns true if the unit moved tactically this frame.
+   */
+  tryRangedTacticalReposition(u, target, targetIsOutpost, dist, effectiveRange, stepDt, faceDir, targetAngle, outpostThreat, inFriendlyFort) {
+    // 1. Duck inside a nearby friendly Fort for 35% defense aura!
+    if (!inFriendlyFort && this.nav.forts.length > 0) {
+      const nearFort = this.nav.findTacticalFort(u.team, u.x, u.z, outpostThreat ? 12.0 : 9.5, 'friendly');
+      if (nearFort) {
+        const fDist = Math.hypot(nearFort.x - u.x, nearFort.z - u.z);
+        const targetFromFort = Math.hypot(target.x - nearFort.x, target.z - nearFort.z);
+        if (fDist > 4.2 && (outpostThreat || targetFromFort <= effectiveRange * 1.08)) {
+          const steer = this.nav.getPointSteer(u.x, u.z, nearFort.x, nearFort.z);
+          u.x += steer.x * u.def.speed * 0.88 * stepDt;
+          u.z += steer.z * u.def.speed * 0.88 * stepDt;
+          faceDir(targetAngle);
+          u.walkPhase += stepDt * 9;
+          return true;
+        }
+      }
+    }
+
+    // 2. Exposed inside an enemy Outpost's 2x range while NOT protected in a friendly Fort!
+    if (outpostThreat && !inFriendlyFort) {
+      const targetingThatOutpost = targetIsOutpost && target.id === outpostThreat.outpost.id;
+      const outRangedByOutpost = u.def.attackRange < outpostThreat.threatRange - 2.0;
+
+      // Case A: Fighting another target (or out-ranged at the rim of the Outpost's 2x range) -> pull OUT of Outpost range!
+      if (
+        !targetingThatOutpost &&
+        outRangedByOutpost &&
+        (dist < effectiveRange * 0.88 || outpostThreat.dist > outpostThreat.threatRange * 0.65)
+      ) {
+        const evade = this.nav.getSafeRetreatDir(u.x, u.z, outpostThreat.nx, outpostThreat.nz, u.team);
+        u.x += evade.x * u.def.speed * 0.86 * stepDt;
+        u.z += evade.z * u.def.speed * 0.86 * stepDt;
+        faceDir(targetAngle);
+        u.walkPhase += stepDt * 9.5;
+        return true;
+      }
+
+      // Case B: Firing at the Outpost (or deep inside kill-zone) -> weave laterally for better attack angle & lower exposure!
+      if (dist <= effectiveRange * 0.92 && u.attackTimer > 0.25) {
+        const sideSign = u.id % 2 === 0 ? 1 : -1;
+        const strafe = this.nav.getOutpostFlankDir(u.team, u.x, u.z, target.x, target.z, outpostThreat, sideSign);
+        u.x += strafe.x * u.def.speed * 0.65 * stepDt;
+        u.z += strafe.z * u.def.speed * 0.65 * stepDt;
+        faceDir(targetAngle);
+        u.walkPhase += stepDt * 7.5;
+        return true;
+      }
+    }
+
+    return false;
   }
 
   /**
@@ -1566,7 +1681,7 @@ export class BattleEngine {
         const rawX = dx / d - (dz / d) * strafe;
         const rawZ = dz / d + (dx / d) * strafe;
         const rLen = Math.hypot(rawX, rawZ) || 1;
-        const safe = this.nav.getSafeRetreatDir(u.x, u.z, rawX / rLen, rawZ / rLen);
+        const safe = this.nav.getSafeRetreatDir(u.x, u.z, rawX / rLen, rawZ / rLen, u.team);
         const catMult = this.getTerrainMoveMultiplier(u, dt);
         u.x += safe.x * u.def.speed * 0.92 * catMult * dt;
         u.z += safe.z * u.def.speed * 0.92 * catMult * dt;
@@ -1601,6 +1716,8 @@ export class BattleEngine {
       const isDirectFire = u.type === 'soldier' || u.type === 'terminator' || u.type === 'flamethrower';
       const isFlanker = u.type === 'unicorn' || u.type === 'bush_baby' || u.type === 'cat';
       const isArcing = u.type === 'elf_archer' || u.type === 'mage' || u.type === 'roman_spearman' || u.type === 'tank' || u.type === 'cyclops';
+      const isSiegeBreaker =
+        u.type === 'tank' || u.type === 'cyclops' || u.type === 'mage' || u.type === 'elephant' || u.type === 'trex' || u.type === 'ape' || u.type === 'terminator';
       const rangeMult = garrisonOutpost ? (garrisonOutpost.def.rangeMult || 2.0) : 1.0;
 
       const scoreEnemy = (e) => {
@@ -1608,6 +1725,12 @@ export class BattleEngine {
         const dist = Math.hypot(e.x - u.x, e.z - u.z);
         let score = dist;
         if (u.type === 'cat' && (e.type === 'rat' || e.type === 'ant')) score *= 0.6;
+        // Garrisoned Outpost defenders prioritize threatening siege units & foes rushing their tower base!
+        if (garrisonOutpost) {
+          const nearTower = Math.hypot(e.x - garrisonOutpost.x, e.z - garrisonOutpost.z) < 8.5;
+          const isThreatSiege = e.type === 'tank' || e.type === 'cyclops' || e.type === 'elephant' || e.type === 'trex' || e.type === 'mage';
+          if (nearTower || isThreatSiege) score *= 0.6;
+        }
         // Flankers & cavalry hunt exposed ranged backliners!
         if (
           isFlanker &&
@@ -1615,6 +1738,10 @@ export class BattleEngine {
           (e.type === 'elf_archer' || e.type === 'mage' || e.type === 'soldier' || e.type === 'flamethrower')
         ) {
           score *= 0.72;
+        }
+        // Ground ranged units prefer targets outside enemy Outpost 2x kill-zones when possible
+        if (!garrisonOutpost && (isDirectFire || u.type === 'elf_archer' || u.type === 'mage' || u.type === 'roman_spearman')) {
+          if (this.nav.getEnemyOutpostThreat(u.team, e.x, e.z)) score *= 1.25;
         }
         // Wall-aware target priority: ground direct-fire & melee units strongly prefer foes with clear LOS
         if (this.nav.hasWalls && !isArcing && !garrisonOutpost && dist < 24) {
@@ -1654,10 +1781,11 @@ export class BattleEngine {
         }
       }
 
-      // Enemy-occupied Outposts are high-priority attackable targets (destroy tower to knock defenders down!)
+      // Enemy-occupied Outposts: top priority for siege/heavy breakers (0.58x) & counter-sniping towers (0.78x)!
       for (const op of enemyOutposts) {
         const dist = Math.hypot(op.x - u.x, op.z - u.z);
-        const score = dist * 0.92;
+        const weight = isSiegeBreaker ? 0.58 : garrisonOutpost ? 0.78 : 0.92;
+        const score = dist * weight;
         if (score < bestScore) {
           bestScore = score;
           target = op;
@@ -1697,9 +1825,11 @@ export class BattleEngine {
     // Check whether enemies are reachable around obstacles, or walled off by a breachable Stone Wall
     const reachable = garrisonOutpost ? true : this.nav.isReachable(u.team, u.x, u.z);
     const wallSealed = !reachable && this.nav.canBreachReach(u.team, u.x, u.z);
+    const outpostThreat = garrisonOutpost ? null : this.nav.getEnemyOutpostThreat(u.team, u.x, u.z);
+    const inFriendlyFort = garrisonOutpost ? false : this.isInFriendlyFort(u);
     const advance = garrisonOutpost
       ? { x: nx, z: nz }
-      : this.computeTacticalAdvance(u, target, targetIsStruct, nx, nz, dist, !wallSealed);
+      : this.computeTacticalAdvance(u, target, targetIsStruct, nx, nz, dist, !wallSealed, outpostThreat);
 
     const turnRate = u.type === 'tank' ? 3.2 : 10.0;
     const targetAngle = Math.atan2(nx, nz);
@@ -1719,14 +1849,14 @@ export class BattleEngine {
       u.facing = lerpAngle(u.facing, ang, Math.min(1, dt * turnRate));
     };
 
-    // --- RANGED SNIPER: ELF ARCHER (2x Range in Outpost! Arcs arrows over Stone Walls & kites safely!) ---
+    // --- RANGED SNIPER: ELF ARCHER (2x Range in Outpost! Uses Forts & evades enemy Outpost fire!) ---
     if (u.type === 'elf_archer') {
       if (garrisonOutpost) {
         faceDir(targetAngle);
       } else {
         const behindWallCover = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
         if (!targetIsStruct && dist < u.def.kiteRange && !behindWallCover) {
-          const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
+          const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz, u.team);
           u.x += safe.x * u.def.speed * 0.8 * stepDt;
           u.z += safe.z * u.def.speed * 0.8 * stepDt;
           faceDir(targetAngle);
@@ -1736,7 +1866,9 @@ export class BattleEngine {
           u.z += advance.z * u.def.speed * stepDt;
           faceDir(moveAngle);
           u.walkPhase += stepDt * 11;
-        } else {
+        } else if (
+          !this.tryRangedTacticalReposition(u, target, targetIsOutpost, dist, effectiveRange, stepDt, faceDir, targetAngle, outpostThreat, inFriendlyFort)
+        ) {
           faceDir(targetAngle);
         }
       }
@@ -1747,14 +1879,14 @@ export class BattleEngine {
       return;
     }
 
-    // --- RANGED EXPLOSIVE CASTER: MAGE (2x Range in Outpost! Arcs orbs over walls; blasts sealed walls!) ---
+    // --- RANGED EXPLOSIVE CASTER: MAGE (2x Range in Outpost! Uses Forts & evades enemy Outpost fire!) ---
     if (u.type === 'mage') {
       if (garrisonOutpost) {
         faceDir(targetAngle);
       } else {
         const behindWallCover = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
         if (!targetIsStruct && dist < u.def.kiteRange && !behindWallCover) {
-          const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
+          const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz, u.team);
           u.x += safe.x * u.def.speed * 0.72 * stepDt;
           u.z += safe.z * u.def.speed * 0.72 * stepDt;
           faceDir(targetAngle);
@@ -1777,7 +1909,9 @@ export class BattleEngine {
           u.z += advance.z * u.def.speed * stepDt;
           faceDir(moveAngle);
           u.walkPhase += stepDt * 8.5;
-        } else {
+        } else if (
+          !this.tryRangedTacticalReposition(u, target, targetIsOutpost, dist, effectiveRange, stepDt, faceDir, targetAngle, outpostThreat, inFriendlyFort)
+        ) {
           faceDir(targetAngle);
         }
       }
@@ -1788,7 +1922,7 @@ export class BattleEngine {
       return;
     }
 
-    // --- HYBRID SKIRMISHER: ROMAN SPEARMAN (2x Throw Range in Outpost! Throws spears + melee thrust) ---
+    // --- HYBRID SKIRMISHER: ROMAN SPEARMAN (2x Throw Range in Outpost! Uses Forts & evades Outpost fire!) ---
     if (u.type === 'roman_spearman') {
       const meleeDist = u.def.meleeRange + targetRadius * 0.85;
       const wallBetween = !garrisonOutpost && this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
@@ -1812,7 +1946,10 @@ export class BattleEngine {
         u.z += advance.z * u.def.speed * stepDt;
         faceDir(moveAngle);
         u.walkPhase += stepDt * 10;
-      } else {
+      } else if (
+        garrisonOutpost ||
+        !this.tryRangedTacticalReposition(u, target, targetIsOutpost, dist, effectiveRange, stepDt, faceDir, targetAngle, outpostThreat, inFriendlyFort)
+      ) {
         faceDir(targetAngle);
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
@@ -1888,14 +2025,14 @@ export class BattleEngine {
       return;
     }
 
-    // --- RANGED: MODERN SOLDIER (2x AR-15 Range in Outpost! Flanks Stone Walls & kites safely!) ---
+    // --- RANGED: MODERN SOLDIER (2x AR-15 Range in Outpost! Uses Forts & evades Outpost fire!) ---
     if (u.type === 'soldier') {
       const wallBlocking = !garrisonOutpost && this.nav.hasWalls ? this.findWallBlockingShot(u.x, u.z, target.x, target.z) : null;
 
       if (garrisonOutpost) {
         faceDir(targetAngle);
       } else if (!wallBlocking && !targetIsStruct && dist < u.def.kiteRange) {
-        const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
+        const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz, u.team);
         u.x += safe.x * u.def.speed * 0.78 * stepDt;
         u.z += safe.z * u.def.speed * 0.78 * stepDt;
         faceDir(targetAngle);
@@ -1905,7 +2042,9 @@ export class BattleEngine {
         u.z += advance.z * u.def.speed * stepDt;
         faceDir(moveAngle);
         u.walkPhase += stepDt * 10;
-      } else {
+      } else if (
+        !this.tryRangedTacticalReposition(u, target, targetIsOutpost, dist, effectiveRange, stepDt, faceDir, targetAngle, outpostThreat, inFriendlyFort)
+      ) {
         faceDir(targetAngle);
       }
 
@@ -1951,14 +2090,14 @@ export class BattleEngine {
       return;
     }
 
-    // --- RANGED AoE: WWII FLAMETHROWER (2x Flame Range in Outpost! Flanks Stone Walls & kites!) ---
+    // --- RANGED AoE: WWII FLAMETHROWER (2x Flame Range in Outpost! Uses Forts & evades Outpost fire!) ---
     if (u.type === 'flamethrower') {
       const wallBlocking = !garrisonOutpost && this.nav.hasWalls ? this.findWallBlockingShot(u.x, u.z, target.x, target.z) : null;
 
       if (garrisonOutpost) {
         faceDir(targetAngle);
       } else if (!wallBlocking && !targetIsStruct && dist < u.def.kiteRange) {
-        const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
+        const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz, u.team);
         u.x += safe.x * u.def.speed * 0.65 * stepDt;
         u.z += safe.z * u.def.speed * 0.65 * stepDt;
         faceDir(targetAngle);
@@ -1968,7 +2107,9 @@ export class BattleEngine {
         u.z += advance.z * u.def.speed * stepDt;
         faceDir(moveAngle);
         u.walkPhase += stepDt * 9.5;
-      } else {
+      } else if (
+        !this.tryRangedTacticalReposition(u, target, targetIsOutpost, dist, effectiveRange, stepDt, faceDir, targetAngle, outpostThreat, inFriendlyFort)
+      ) {
         faceDir(targetAngle);
       }
 
@@ -1979,11 +2120,11 @@ export class BattleEngine {
       return;
     }
 
-    // --- RANGED ARMORED: TANK (No Outposts allowed; arcs HE shells & blasts sealed walls!) ---
+    // --- RANGED ARMORED: TANK (Sieges enemy Outposts, uses Forts, arcs HE shells & blasts walls!) ---
     if (u.type === 'tank') {
       const behindWallCover = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
       if (!targetIsStruct && dist < u.def.minRange && !behindWallCover) {
-        const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
+        const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz, u.team);
         u.x += safe.x * u.def.speed * 0.55 * stepDt;
         u.z += safe.z * u.def.speed * 0.55 * stepDt;
         faceDir(Math.atan2(-safe.x, -safe.z));
@@ -2008,6 +2149,7 @@ export class BattleEngine {
         u.turretAngle = lerpAngle(u.turretAngle, targetAngle, Math.min(1, dt * 6.5));
         u.walkPhase += stepDt * 6;
       } else {
+        this.tryRangedTacticalReposition(u, target, targetIsOutpost, dist, effectiveRange, stepDt, faceDir, targetAngle, outpostThreat, inFriendlyFort);
         faceDir(targetAngle);
         u.turretAngle = lerpAngle(u.turretAngle, targetAngle, Math.min(1, dt * 6.5));
       }
@@ -2620,7 +2762,7 @@ export class BattleEngine {
 
     const len = Math.hypot(rx, rz);
     if (len > 0.001) {
-      const safe = this.nav.getSafeRetreatDir(u.x, u.z, rx / len, rz / len);
+      const safe = this.nav.getSafeRetreatDir(u.x, u.z, rx / len, rz / len, u.team);
       const fleeMult = this.getTerrainMoveMultiplier(u, dt);
       const fleeSpeed = u.def.speed * 1.24 * fleeMult;
       u.x += safe.x * fleeSpeed * dt;
