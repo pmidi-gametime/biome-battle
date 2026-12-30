@@ -66,6 +66,7 @@ export class BattleEngine {
     this.cameraShake = 0;
     this.outpostTacticsTimer = 0;
     this.outpostStalemateTimer = { A: 0, B: 0 };
+    this.timeSinceLastDamage = 0;
     this.incomingForA = [];
     this.incomingForB = [];
     this.retiredMeshes = [];
@@ -146,6 +147,7 @@ export class BattleEngine {
     this.cameraShake = 0;
     this.outpostTacticsTimer = 0;
     this.outpostStalemateTimer = { A: 0, B: 0 };
+    this.timeSinceLastDamage = 0;
     this.incomingForA = [];
     this.incomingForB = [];
     this.hasSmoothHotspot = false;
@@ -432,6 +434,11 @@ export class BattleEngine {
       rangedThreatZ: cz,
       moveVx: 0,
       moveVz: 0,
+      // Universal anti-stuck progress watchdog
+      stuckTimer: 0,
+      stuckAnchorX: cx,
+      stuckAnchorZ: cz,
+      unstuckTimer: 0,
     };
 
     this.units.push(unit);
@@ -619,6 +626,7 @@ export class BattleEngine {
     }
 
     this.elapsed += dt;
+    this.timeSinceLastDamage += dt;
 
     this.updateRetiredMeshes(dt);
     this.updateNests(dt);
@@ -953,8 +961,13 @@ export class BattleEngine {
       for (let i = 0; i < enemyNests.length; i++) enemyTargets.push(enemyNests[i]);
       if (enemyTargets.length === 0) return;
 
-      // Only need to sally out when this team has NO active ground attacking force left!
-      if (groundCount > 0) {
+      // Stalemate-proof Outpost sally-out:
+      // 1) If we have NO ground attackers left -> sally out!
+      // 2) If ZERO damage has occurred anywhere for >= 2.6s sim (~6.5s real) -> break any deadlock immediately!
+      // 3) If only enemy Outpost defenders remain, our tower can't shoot them, and we have < 3 ground troops -> send reinforcements!
+      const globalStalemate = this.timeSinceLastDamage >= 2.6;
+      const understaffedAssault = enemyGroundCount === 0 && groundCount < 3;
+      if (groundCount > 0 && !globalStalemate && !understaffedAssault) {
         this.outpostStalemateTimer[teamId] = 0;
         return;
       }
@@ -977,16 +990,23 @@ export class BattleEngine {
       }
 
       const bothOnlyInOutposts = enemyGroundCount === 0;
-      if (canShootCount > 0 && !bothOnlyInOutposts) {
+      if (canShootCount > 0 && !bothOnlyInOutposts && !globalStalemate) {
         // Enemy ground troops are still marching into our 2x sniper fire — hold the tower!
         this.outpostStalemateTimer[teamId] = 0;
         return;
       }
 
+      if (understaffedAssault && canShootCount > 0 && !globalStalemate) {
+        // Our tower CAN shoot the enemy Outpost directly, so keep firing from the tower!
+        this.outpostStalemateTimer[teamId] = 0;
+        return;
+      }
+
       this.outpostStalemateTimer[teamId] += step;
-      const triggerDelay = canShootCount === 0 ? 0.8 : 1.8;
+      const triggerDelay = globalStalemate ? 0.45 : canShootCount === 0 ? 0.8 : 1.8;
       if (this.outpostStalemateTimer[teamId] < triggerDelay) return;
       this.outpostStalemateTimer[teamId] = 0;
+      if (globalStalemate) this.timeSinceLastDamage = 0.8;
 
       // Decide how many to send out vs keep on overwatch:
       // - If only 1 unit left in Outposts -> MUST exit and attack!
@@ -1209,6 +1229,7 @@ export class BattleEngine {
       feat.burning = true;
     }
     if (feat.type !== 'wall' && feat.type !== 'tree' && feat.type !== 'outpost') return;
+    this.timeSinceLastDamage = 0;
     feat.hp -= amount;
     if (Math.random() < 0.65) {
       const col = feat.type === 'wall' ? 0x9ea5b0 : feat.type === 'outpost' ? 0xba824f : 0x6cb84e;
@@ -1369,6 +1390,14 @@ export class BattleEngine {
     let mx = nx;
     let mz = nz;
 
+    // 0. Unstuck Bypass Mode: if the anti-stuck watchdog tripped, ignore Fort/Outpost/weave side-forces
+    //    and glide cleanly around blocking obstacles directly toward the flow field!
+    if (u.unstuckTimer > 0) {
+      const flow = this.nav.sampleFlow(u.team, u.x, u.z, !reachable);
+      if (flow) return flow;
+      return this.nav.getPointSteer(u.x, u.z, target.x, target.z);
+    }
+
     const attackingThisOutpost = outpostThreat && targetIsStruct && target.id === outpostThreat.outpost.id;
 
     // 1. Strategic Fort Capture: nearby infantry/vanguard push into unclaimed/enemy Forts for the 35% defense aura!
@@ -1392,7 +1421,8 @@ export class BattleEngine {
           : null;
       if (contestFort) {
         const fDist = Math.hypot(contestFort.x - u.x, contestFort.z - u.z);
-        if (fDist > 3.2 && fDist < dist * 1.05) {
+        const fortToTarget = Math.hypot(target.x - contestFort.x, target.z - contestFort.z);
+        if (fDist > 3.2 && fDist < dist * 0.95 && fortToTarget < dist) {
           const fSteer = this.nav.getPointSteer(u.x, u.z, contestFort.x, contestFort.z);
           return fSteer;
         }
@@ -1543,13 +1573,15 @@ export class BattleEngine {
    */
   getUnitAgility(u) {
     switch (u.type) {
+      case 'ant':
+        // Tiny skittering Ants are master ranged evaders (nearly unhittable by projectiles & gunfire!)
+        return 2.2;
       case 'bush_baby':
       case 'cat':
       case 'unicorn':
         return 1.48;
       case 'elf_archer':
       case 'rat':
-      case 'ant':
       case 'roman_spearman':
       case 'soldier':
       case 'ape':
@@ -1580,12 +1612,14 @@ export class BattleEngine {
     let sumZ = 0;
     let totalW = 0;
     let urgentAoE = false;
+    const isAnt = u.type === 'ant';
 
     for (let i = 0; i < incoming.length; i++) {
       const pr = incoming[i];
-      // Huge AoE artillery/boulders/arcane orbs are spotted early (~0.95s); fast arrows/spears trigger a snappy late sidestep (~0.34s)!
-      if (!pr.isAoE && pr.timeLeft > 0.34) continue;
-      const safeR = pr.dangerRadius + u.def.radius + (pr.isAoE ? 1.0 : 0.9);
+      // Huge AoE artillery/boulders/arcane orbs are spotted early (~0.95s);
+      // Ants react ultra-fast to arrows/spears (~0.62s) while normal units do a snappy late sidestep (~0.34s)!
+      if (!pr.isAoE && pr.timeLeft > (isAnt ? 0.62 : 0.34)) continue;
+      const safeR = pr.dangerRadius + u.def.radius + (pr.isAoE ? (isAnt ? 1.5 : 1.0) : (isAnt ? 1.35 : 0.9));
       const ex = u.x - pr.tx;
       const ez = u.z - pr.tz;
       const distSq = ex * ex + ez * ez;
@@ -1660,7 +1694,13 @@ export class BattleEngine {
    * lateral velocity perpendicular to the shot line, target size, range, and active dodging!
    */
   computeHitscanEvadeChance(target, shotDirX, shotDirZ, dist, maxCap = 0.42) {
-    if (!target || target.garrisonOutpostId || dist <= 3.2) return 0;
+    if (!target || target.garrisonOutpostId) return 0;
+    // Tiny skittering Ants are masters at evading gunfire & plasma (almost unhittable by ranged fire!)
+    if (target.type === 'ant' && dist > 1.6) {
+      const distBonus = THREE.MathUtils.clamp((dist - 1.6) / 10.0, 0, 1) * 0.06;
+      return Math.min(0.92, 0.86 + distBonus);
+    }
+    if (dist <= 3.2) return 0;
     const perpX = -shotDirZ;
     const perpZ = shotDirX;
     const latSpeed = Math.abs((target.moveVx || 0) * perpX + (target.moveVz || 0) * perpZ);
@@ -1694,13 +1734,13 @@ export class BattleEngine {
    * Returns true if the unit moved tactically this frame.
    */
   tryRangedTacticalReposition(u, target, targetIsOutpost, dist, effectiveRange, stepDt, faceDir, targetAngle, outpostThreat, inFriendlyFort) {
-    // 1. Duck inside a nearby friendly Fort for 35% defense aura!
+    // 1. Duck inside a nearby friendly Fort for 35% defense aura — ONLY if our target stays cleanly in range!
     if (!inFriendlyFort && this.nav.forts.length > 0) {
       const nearFort = this.nav.findTacticalFort(u.team, u.x, u.z, outpostThreat ? 12.0 : 9.5, 'friendly');
       if (nearFort) {
         const fDist = Math.hypot(nearFort.x - u.x, nearFort.z - u.z);
         const targetFromFort = Math.hypot(target.x - nearFort.x, target.z - nearFort.z);
-        if (fDist > 4.2 && (outpostThreat || targetFromFort <= effectiveRange * 1.08)) {
+        if (fDist > 4.2 && targetFromFort <= effectiveRange * 0.98) {
           const steer = this.nav.getPointSteer(u.x, u.z, nearFort.x, nearFort.z);
           u.x += steer.x * u.def.speed * 0.88 * stepDt;
           u.z += steer.z * u.def.speed * 0.88 * stepDt;
@@ -1916,6 +1956,7 @@ export class BattleEngine {
 
   damageNest(nest, amount, attacker) {
     if (!nest.alive) return;
+    this.timeSinceLastDamage = 0;
     nest.hp -= amount;
     nest.hitFlash = 1.0;
 
@@ -1982,6 +2023,7 @@ export class BattleEngine {
     u.evadeDustCd = Math.max(0, (u.evadeDustCd || 0) - dt);
     u.underRangedFireTimer = Math.max(0, (u.underRangedFireTimer || 0) - dt);
     u.outpostCooldown = Math.max(0, (u.outpostCooldown || 0) - dt);
+    u.unstuckTimer = Math.max(0, (u.unstuckTimer || 0) - dt);
 
     // Keep garrisoned ranged units anchored on their Outpost sniper deck (unless tower collapsed)
     let garrisonOutpost = null;
@@ -2458,6 +2500,29 @@ export class BattleEngine {
     const targetRadius = targetIsStruct ? target.radius : target.def.radius;
     const rangeMult = garrisonOutpost ? (garrisonOutpost.def.rangeMult || 2.0) : 1.0;
     const effectiveRange = u.def.attackRange * rangeMult + targetRadius * 0.85;
+
+    // Universal Anti-Stuck Progress Watchdog: if a ground unit needs to close distance (dist > effectiveRange)
+    // and fails to move >= 1.25u from its anchor over 1.5s sim-time, activate Unstuck Bypass Mode!
+    if (!garrisonOutpost && dist > effectiveRange * 0.96) {
+      if (Math.hypot(u.x - u.stuckAnchorX, u.z - u.stuckAnchorZ) >= 1.25) {
+        u.stuckAnchorX = u.x;
+        u.stuckAnchorZ = u.z;
+        u.stuckTimer = 0;
+      } else {
+        u.stuckTimer += dt;
+        if (u.stuckTimer >= 1.5) {
+          u.unstuckTimer = 1.65;
+          u.stuckTimer = 0;
+          u.stuckAnchorX = u.x;
+          u.stuckAnchorZ = u.z;
+        }
+      }
+    } else {
+      u.stuckTimer = 0;
+      u.stuckAnchorX = u.x;
+      u.stuckAnchorZ = u.z;
+    }
+    if (u.unstuckTimer > 0) stepDt *= 1.18;
 
     // Helper: face move direction when marching, or face target when firing/engaging
     const faceDir = (ang) => {
@@ -3008,18 +3073,25 @@ export class BattleEngine {
           // Real spatial hit detection: units that sidestepped out of the arrow's landing spot cleanly evade it!
           let hitUnit = null;
           const primary = this.units.find((e) => e.id === targetId && e.alive && !e.garrisonOutpostId);
-          if (primary && Math.hypot(primary.x - ix, primary.z - iz) <= primary.def.radius + 0.98) {
+          const primaryHitR = primary ? (primary.type === 'ant' ? 0.36 : primary.def.radius + 0.98) : 0;
+          if (primary && Math.hypot(primary.x - ix, primary.z - iz) <= primaryHitR) {
             hitUnit = primary;
           } else {
             let closestD = Infinity;
             this.forEachNearby(ix, iz, 2.2, (e) => {
               if (e.team !== enemyTeam || e.garrisonOutpostId) return;
               const d = Math.hypot(e.x - ix, e.z - iz);
-              if (d <= e.def.radius + 0.65 && d < closestD) {
+              const eHitR = e.type === 'ant' ? 0.32 : e.def.radius + 0.65;
+              if (d <= eHitR && d < closestD) {
                 closestD = d;
                 hitUnit = e;
               }
             });
+          }
+
+          // Master ranged evasion: tiny skittering Ants almost always dodge incoming arrows at the last millisecond!
+          if (hitUnit && hitUnit.type === 'ant' && Math.random() < 0.86) {
+            hitUnit = null;
           }
 
           if (hitUnit) {
@@ -3082,18 +3154,25 @@ export class BattleEngine {
           // Real spatial hit detection: agile units can sidestep incoming javelins!
           let hitUnit = null;
           const primary = this.units.find((e) => e.id === targetId && e.alive && !e.garrisonOutpostId);
-          if (primary && Math.hypot(primary.x - ix, primary.z - iz) <= primary.def.radius + 1.05) {
+          const primaryHitR = primary ? (primary.type === 'ant' ? 0.38 : primary.def.radius + 1.05) : 0;
+          if (primary && Math.hypot(primary.x - ix, primary.z - iz) <= primaryHitR) {
             hitUnit = primary;
           } else {
             let closestD = Infinity;
             this.forEachNearby(ix, iz, 2.3, (e) => {
               if (e.team !== enemyTeam || e.garrisonOutpostId) return;
               const d = Math.hypot(e.x - ix, e.z - iz);
-              if (d <= e.def.radius + 0.75 && d < closestD) {
+              const eHitR = e.type === 'ant' ? 0.34 : e.def.radius + 0.75;
+              if (d <= eHitR && d < closestD) {
                 closestD = d;
                 hitUnit = e;
               }
             });
+          }
+
+          // Master ranged evasion: tiny skittering Ants almost always dodge thrown spears!
+          if (hitUnit && hitUnit.type === 'ant' && Math.random() < 0.85) {
+            hitUnit = null;
           }
 
           if (hitUnit) {
@@ -3151,6 +3230,8 @@ export class BattleEngine {
       const dz = e.z - iz;
       const d = Math.hypot(dx, dz);
       if (d <= radius + e.def.radius) {
+        // Tiny low-profile Ants duck & skitter out of grazing arcane blast waves (unless right at epicenter!)
+        if (e.type === 'ant' && d > 1.05 && Math.random() < 0.82) continue;
         const falloff = 1 - Math.max(0, d / (radius + e.def.radius)) * 0.45;
         const mult = attacker.def.multipliers[e.type] || 1;
         const nx = d > 0.01 ? dx / d : 0;
@@ -3373,6 +3454,8 @@ export class BattleEngine {
       const dz = e.z - iz;
       const d = Math.hypot(dx, dz);
       if (d <= radius + e.def.radius) {
+        // Tiny low-profile Ants duck & skitter out of grazing shell/boulder splash (unless right at epicenter!)
+        if (e.type === 'ant' && d > 1.1 && Math.random() < 0.8) continue;
         const falloff = 1 - Math.max(0, d / (radius + e.def.radius)) * 0.45;
         const mult = attacker.def.multipliers[e.type] || 1;
         const nx = d > 0.01 ? dx / d : 0;
@@ -3909,6 +3992,7 @@ export class BattleEngine {
 
   damageUnit(target, amount, attacker, dirX, dirZ, knockback, opts = {}) {
     if (!target.alive) return;
+    this.timeSinceLastDamage = 0;
 
     let dmg = amount;
 

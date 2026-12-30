@@ -32,6 +32,8 @@ const POINT_STEER_ANGLES = [
   0.92, -0.92,
   1.45, -1.45,
   2.05, -2.05,
+  2.55, -2.55,
+  Math.PI,
 ];
 
 function createFieldBuffers() {
@@ -646,6 +648,20 @@ export class TerrainNavigator {
     sampleCell(c0, r1, (1 - tx) * tz);
     sampleCell(c1, r1, tx * tz);
 
+    // Fallback: if unit is tucked right against a Fort/Wall/Lake corner where the 4 bilinear cells are solid/empty,
+    // sample the nearest valid flow neighbor in a 3x3 ring so units never lose flow-field guidance!
+    if (totalW <= 0.001) {
+      const cc = this.worldToCol(x);
+      const cr = this.worldToRow(z);
+      for (let k = 0; k < 8; k++) {
+        const nc = cc + D_COL[k];
+        const nr = cr + D_ROW[k];
+        if (nc >= 0 && nc < COLS && nr >= 0 && nr < ROWS) {
+          sampleCell(nc, nr, 1 / D_LEN[k]);
+        }
+      }
+    }
+
     if (totalW <= 0.001) return null;
     const len = Math.hypot(sx, sz);
     if (len <= 0.001) return null;
@@ -825,28 +841,32 @@ export class TerrainNavigator {
 
   /**
    * Computes a smart flanking/evasive maneuver when exposed to an enemy Outpost's 2x range:
-   *  - Prefers ducking toward a nearby friendly Fort (35% defense buff)
-   *  - Otherwise curves obliquely around the kill-zone rim to escape range or reach a better attack angle!
+   *  - Only curves into a nearby friendly Fort if that Fort is actually AHEAD toward the goal
+   *    (prevents ping-pong oscillation at the outer edge of a friendly Fort behind the unit!)
+   *  - Otherwise curves obliquely FORWARD around the kill-zone to close in or escape range safely!
    */
   getOutpostFlankDir(teamKey, x, z, goalX, goalZ, threat, sideSign = 1) {
-    // 1. If a friendly Fort is close and offers 35% defense shield, curve right into its aura!
-    const safeFort = this.findTacticalFort(teamKey, x, z, 11.5, 'friendly');
-    if (safeFort) {
-      const fd = Math.hypot(safeFort.x - x, safeFort.z - z);
-      if (fd > 3.6) {
-        return this.getPointSteer(x, z, safeFort.x, safeFort.z);
-      }
-    }
-
-    // 2. Choose best oblique angle balancing progress toward goal vs stepping out of Outpost kill-zone
     const gdx = goalX - x;
     const gdz = goalZ - z;
     const gDist = Math.hypot(gdx, gdz) || 0.001;
     const gnx = gdx / gDist;
     const gnz = gdz / gDist;
-    const baseAngle = Math.atan2(gnz, gnx);
 
-    const offsets = [0.55 * sideSign, -0.55 * sideSign, 1.05 * sideSign, -1.05 * sideSign, 0];
+    // 1. Only duck into a friendly Fort if it genuinely moves us CLOSER to the enemy goal (never pull backward!)
+    const safeFort = this.findTacticalFort(teamKey, x, z, 11.5, 'friendly');
+    if (safeFort) {
+      const fd = Math.hypot(safeFort.x - x, safeFort.z - z);
+      const fortToGoal = Math.hypot(goalX - safeFort.x, goalZ - safeFort.z);
+      if (fd > 3.6 && fortToGoal < gDist - 2.0) {
+        return this.getPointSteer(x, z, safeFort.x, safeFort.z);
+      }
+    }
+
+    // 2. Choose best oblique angle that ALWAYS makes forward progress toward the goal
+    const baseAngle = Math.atan2(gnz, gnx);
+    const stormingThisOutpost = Math.hypot(goalX - threat.outpost.x, goalZ - threat.outpost.z) < 4.5;
+
+    const offsets = [0.48 * sideSign, -0.48 * sideSign, 0.92 * sideSign, -0.92 * sideSign, 0];
     let bestScore = -Infinity;
     let bestX = gnx;
     let bestZ = gnz;
@@ -858,11 +878,12 @@ export class TerrainNavigator {
       const cz = Math.sin(ang);
       const nx = x + cx * 3.0;
       const nz = z + cz * 3.0;
-      const pen = this.getSpotPenalty(nx, nz, teamKey);
-      // Bonus for moving closer to the rim / outside the enemy Outpost's firing radius
+      // Evaluate terrain obstacles without letting a Fort behind us drag us backward!
+      const pen = this.getSpotPenalty(nx, nz, null);
+      // Only reward stepping away from the Outpost if we're NOT trying to storm that very Outpost!
       const nextOpDist = Math.hypot(nx - threat.outpost.x, nz - threat.outpost.z);
-      const rangeRelief = (nextOpDist - threat.dist) * 1.1;
-      const score = Math.cos(off) * 7.5 + rangeRelief - pen * 1.1;
+      const rangeRelief = stormingThisOutpost ? 0 : (nextOpDist - threat.dist) * 0.9;
+      const score = Math.cos(off) * 9.0 + rangeRelief - pen * 1.1;
       if (score > bestScore) {
         bestScore = score;
         bestX = cx;
