@@ -19,10 +19,16 @@ export class CameraDirector {
     this.desiredPos = this.pos.clone();
     this.desiredLook = this.look.clone();
 
-    // Manual spherical camera state
+    // Interactive Setup/Planning spherical camera state (zoom + pan around expanded 72x48 plains!)
+    this.planTarget = new THREE.Vector3(0, 0, 12.8);
+    this.planYaw = 0;
+    this.planPitch = 0.965;
+    this.planDist = 82.8;
+
+    // Manual battle spherical camera state
     this.manualTarget = new THREE.Vector3(0, 0.5, 0);
     this.manualYaw = 0;
-    this.manualPitch = 0.72; // radians above horizon
+    this.manualPitch = 0.72;
     this.manualDist = 42;
 
     this.driftTime = 0;
@@ -55,6 +61,38 @@ export class CameraDirector {
     } else {
       this.statusLabel = 'Auto Overview • Live';
     }
+  }
+
+  resetPlanCamera() {
+    this.planTarget.set(0, 0, 12.8);
+    this.planYaw = 0;
+    this.planPitch = 0.965;
+    this.planDist = 82.8;
+  }
+
+  panPlan(screenDx, screenDy) {
+    const panScale = this.planDist * 0.0021;
+    const sinY = Math.sin(this.planYaw);
+    const cosY = Math.cos(this.planYaw);
+    const rightX = cosY;
+    const rightZ = -sinY;
+    const fwdX = -sinY;
+    const fwdZ = -cosY;
+
+    this.planTarget.x += (-screenDx * rightX + screenDy * fwdX) * panScale;
+    this.planTarget.z += (-screenDx * rightZ + screenDy * fwdZ) * panScale;
+    this.planTarget.x = THREE.MathUtils.clamp(this.planTarget.x, -ARENA.HALF_W + 2, ARENA.HALF_W - 2);
+    this.planTarget.z = THREE.MathUtils.clamp(this.planTarget.z, -ARENA.HALF_D + 2, ARENA.HALF_D + 16);
+  }
+
+  orbitPlan(screenDx, screenDy) {
+    this.planYaw -= screenDx * 0.0055;
+    this.planPitch = THREE.MathUtils.clamp(this.planPitch + screenDy * 0.0045, 0.45, 1.38);
+  }
+
+  zoomPlan(deltaY) {
+    const factor = 1 + THREE.MathUtils.clamp(deltaY * 0.0014, -0.25, 0.25);
+    this.planDist = THREE.MathUtils.clamp(this.planDist * factor, 16, 102);
   }
 
   /**
@@ -100,11 +138,17 @@ export class CameraDirector {
   }
 
   update(dt, engine) {
-    // Unified Planning mode: pulled back cleanly so the expanded 72x48 tabletop diorama sits above the edge-to-edge unit bar
+    // Interactive Planning mode: starts framed cleanly above the bottom dock and supports scroll zoom + drag pan!
     if (this.mode === 'plan') {
-      this.desiredPos.set(0, 68.0, 60.0);
-      this.desiredLook.set(0, 0, 12.8);
-      this.applySmoothing(dt, 4.0, 0);
+      const horiz = Math.cos(this.planPitch) * this.planDist;
+      const vert = Math.sin(this.planPitch) * this.planDist;
+      this.desiredPos.set(
+        this.planTarget.x + Math.sin(this.planYaw) * horiz,
+        Math.max(6.0, this.planTarget.y + vert),
+        this.planTarget.z + Math.cos(this.planYaw) * horiz
+      );
+      this.desiredLook.copy(this.planTarget);
+      this.applySmoothing(dt, 9.5, 0);
       return;
     }
 

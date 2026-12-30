@@ -45,11 +45,13 @@ html, body {
   cursor: crosshair;
 }
 
-#game-canvas.battle-cursor {
+#game-canvas.battle-cursor,
+#game-canvas.move-cursor {
   cursor: grab;
 }
 
-#game-canvas.battle-cursor.dragging {
+#game-canvas.battle-cursor.dragging,
+#game-canvas.move-cursor.dragging {
   cursor: grabbing;
 }
 

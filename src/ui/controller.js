@@ -58,6 +58,7 @@ export class UIController {
       unitPalette: document.getElementById('unit-palette'),
       toolPaint: document.getElementById('tool-paint'),
       toolErase: document.getElementById('tool-erase'),
+      toolMove: document.getElementById('tool-move'),
       btnUndo: document.getElementById('btn-undo'),
       btnClearAll: document.getElementById('btn-clear-all'),
       powerA: document.getElementById('power-a'),
@@ -139,6 +140,8 @@ export class UIController {
     this.tool = tool;
     this.el.toolPaint.classList.toggle('active', tool === 'paint');
     this.el.toolErase.classList.toggle('active', tool === 'erase');
+    if (this.el.toolMove) this.el.toolMove.classList.toggle('active', tool === 'move');
+    this.el.canvas.classList.toggle('move-cursor', this.phase !== 'battle' && tool === 'move');
   }
 
   setPhase(phase) {
@@ -146,6 +149,7 @@ export class UIController {
     const isBattle = phase === 'battle';
 
     this.el.canvas.classList.toggle('battle-cursor', isBattle);
+    this.el.canvas.classList.toggle('move-cursor', !isBattle && this.tool === 'move');
     this.el.setupBalanceHud.classList.toggle('hidden', isBattle);
     this.el.broadcastHud.classList.toggle('hidden', !isBattle);
     this.el.planningDock.classList.toggle('hidden', isBattle);
@@ -181,7 +185,7 @@ export class UIController {
 
   flashSetupHint(html) {
     const defaultHtml =
-      'Draw on the <strong class="txt-blue">Left (Team A)</strong> or <strong class="txt-red">Right (Team B)</strong> to place armies — click &amp; drag to paint!';
+      'Draw on <strong class="txt-blue">Left (Team A)</strong> or <strong class="txt-red">Right (Team B)</strong> • Scroll to zoom • Use <strong>Move</strong> or right-drag to pan';
     this.el.territoryText.innerHTML = html;
     clearTimeout(this._hintTimer);
     this._hintTimer = setTimeout(() => {
@@ -235,6 +239,7 @@ export class UIController {
 
     this.el.toolPaint.addEventListener('click', () => this.setTool('paint'));
     this.el.toolErase.addEventListener('click', () => this.setTool('erase'));
+    if (this.el.toolMove) this.el.toolMove.addEventListener('click', () => this.setTool('move'));
 
     this.el.btnUndo.addEventListener('click', () => this.cb.onUndo());
     this.el.btnClearAll.addEventListener('click', () => this.cb.onClearAll());

@@ -113,6 +113,8 @@ function newBattle() {
   engine.clearAll();
   undoStack.length = 0;
   victoryDelayTimer = 0;
+  director.resetPlanCamera();
+  ui.setTool('paint');
   setPhase('plan');
 }
 
@@ -141,9 +143,10 @@ ui = new UIController({
   onNewBattle: () => newBattle(),
 }, unitThumbnails);
 
-// --- BATTLE-DRAW POINTER RAYCASTING & MANUAL BATTLE CAMERA ---
+// --- BATTLE-DRAW POINTER RAYCASTING & INTERACTIVE SETUP / BATTLE CAMERA ---
 let camDragMode = null; // 'pan' | 'orbit' | null
 let lastCamPointer = null;
+let spaceHeld = false;
 const keysHeld = new Set();
 
 function activateManualCamera() {
@@ -217,19 +220,31 @@ function applyBrushAt(point, isInitialClick) {
 }
 
 canvas.addEventListener('contextmenu', (e) => {
-  if (phase === 'battle') e.preventDefault();
+  e.preventDefault();
 });
 
 canvas.addEventListener('pointerdown', (e) => {
   if (phase === 'battle') {
     sound.unlock();
-    // Left-drag pans the map; Right-drag or Shift+drag orbits & tilts camera
     if (e.button === 2 || e.shiftKey) camDragMode = 'orbit';
     else if (e.button === 0) camDragMode = 'pan';
     else return;
     activateManualCamera();
     lastCamPointer = { x: e.clientX, y: e.clientY };
     canvas.classList.add('dragging');
+    canvas.setPointerCapture(e.pointerId);
+    return;
+  }
+
+  // Setup mode: pan map when using Move tool, right-click drag, middle-click drag, or Space+drag!
+  const wantsSetupCamera =
+    ui.tool === 'move' || e.button === 2 || e.button === 1 || spaceHeld;
+  if (wantsSetupCamera) {
+    sound.unlock();
+    camDragMode = e.shiftKey ? 'orbit' : 'pan';
+    lastCamPointer = { x: e.clientX, y: e.clientY };
+    diorama.updateBrushCursor(false);
+    canvas.classList.add('move-cursor', 'dragging');
     canvas.setPointerCapture(e.pointerId);
     return;
   }
@@ -247,17 +262,26 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 
 canvas.addEventListener('pointermove', (e) => {
-  if (phase === 'battle') {
+  if (camDragMode && lastCamPointer) {
     diorama.updateBrushCursor(false);
-    if (camDragMode && lastCamPointer) {
-      const dx = e.clientX - lastCamPointer.x;
-      const dy = e.clientY - lastCamPointer.y;
-      lastCamPointer = { x: e.clientX, y: e.clientY };
+    const dx = e.clientX - lastCamPointer.x;
+    const dy = e.clientY - lastCamPointer.y;
+    lastCamPointer = { x: e.clientX, y: e.clientY };
+    if (phase === 'battle') {
       if (camDragMode === 'orbit') director.orbitManual(dx, dy);
       else director.panManual(dx, dy);
+    } else {
+      if (camDragMode === 'orbit') director.orbitPlan(dx, dy);
+      else director.panPlan(dx, dy);
     }
     return;
   }
+
+  if (phase === 'battle' || ui.tool === 'move' || spaceHeld) {
+    diorama.updateBrushCursor(false);
+    return;
+  }
+
   const pt = getGroundHit(e.clientX, e.clientY);
   if (!pt) {
     diorama.updateBrushCursor(false);
@@ -288,10 +312,13 @@ canvas.addEventListener('pointermove', (e) => {
 });
 
 canvas.addEventListener('wheel', (e) => {
-  if (phase !== 'battle') return;
   e.preventDefault();
-  activateManualCamera();
-  director.zoomManual(e.deltaY);
+  if (phase === 'battle') {
+    activateManualCamera();
+    director.zoomManual(e.deltaY);
+  } else {
+    director.zoomPlan(e.deltaY);
+  }
 }, { passive: false });
 
 function finishStroke() {
@@ -299,6 +326,9 @@ function finishStroke() {
     camDragMode = null;
     lastCamPointer = null;
     canvas.classList.remove('dragging');
+    if (phase !== 'battle' && ui.tool !== 'move' && !spaceHeld) {
+      canvas.classList.remove('move-cursor');
+    }
   }
   if (!isDrawing) return;
   isDrawing = false;
@@ -316,10 +346,10 @@ canvas.addEventListener('pointerleave', () => {
   if (!isDrawing) diorama.updateBrushCursor(false);
 });
 
-// Keyboard shortcuts (1-3 = Cameras, WASD/Arrows = Manual Pan, Cmd/Ctrl+Z = Undo)
+// Keyboard shortcuts (1-3 = Battle Cameras, WASD/Arrows = Pan, Space+Drag = Setup Pan, Cmd/Ctrl+Z = Undo)
 window.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
   if (phase === 'battle') {
-    const k = e.key.toLowerCase();
     if (k === '1') { director.setPreset('auto'); ui.setActiveCamera('auto'); }
     else if (k === '2') { director.setPreset('wide'); ui.setActiveCamera('wide'); }
     else if (k === '3') { director.setPreset('manual'); ui.setActiveCamera('manual'); }
@@ -327,14 +357,28 @@ window.addEventListener('keydown', (e) => {
       keysHeld.add(k);
       activateManualCamera();
     }
-  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
-    e.preventDefault();
-    ui.cb.onUndo();
+  } else {
+    if ((e.metaKey || e.ctrlKey) && k === 'z') {
+      e.preventDefault();
+      ui.cb.onUndo();
+    } else if (e.code === 'Space') {
+      e.preventDefault();
+      spaceHeld = true;
+      canvas.classList.add('move-cursor');
+    } else if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+      keysHeld.add(k);
+    }
   }
 });
 
 window.addEventListener('keyup', (e) => {
   keysHeld.delete(e.key.toLowerCase());
+  if (e.code === 'Space') {
+    spaceHeld = false;
+    if (phase !== 'battle' && ui.tool !== 'move' && !camDragMode) {
+      canvas.classList.remove('move-cursor');
+    }
+  }
 });
 
 // Resize handling
@@ -356,15 +400,16 @@ function animate(now) {
   const rawDt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
 
-  // Smooth WASD / Arrow keyboard panning during Manual battle view
-  if (phase === 'battle' && keysHeld.size > 0) {
+  // Smooth WASD / Arrow keyboard panning during both Setup and Manual Battle views
+  if (keysHeld.size > 0) {
     let kx = 0, ky = 0;
     if (keysHeld.has('a') || keysHeld.has('arrowleft')) kx += 1;
     if (keysHeld.has('d') || keysHeld.has('arrowright')) kx -= 1;
     if (keysHeld.has('w') || keysHeld.has('arrowup')) ky -= 1;
     if (keysHeld.has('s') || keysHeld.has('arrowdown')) ky += 1;
     if (kx !== 0 || ky !== 0) {
-      director.panManual(kx * rawDt * 420, ky * rawDt * 420);
+      if (phase === 'battle') director.panManual(kx * rawDt * 420, ky * rawDt * 420);
+      else director.panPlan(kx * rawDt * 420, ky * rawDt * 420);
     }
   }
 
