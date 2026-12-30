@@ -89,6 +89,9 @@ export class UIController {
       btnVictoryRematch: document.getElementById('btn-victory-rematch'),
       btnVictoryEdit: document.getElementById('btn-victory-edit'),
       btnVictoryNew: document.getElementById('btn-victory-new'),
+      cinemaBars: document.getElementById('cinema-bars'),
+      replayBadge: document.getElementById('replay-badge'),
+      replayLabel: document.getElementById('replay-label'),
     };
 
     this.buildPresetsMenu();
@@ -200,10 +203,16 @@ export class UIController {
     this.el.territoryBanner.classList.add('hidden');
     this.el.presetsWrap.classList.toggle('hidden', isBattle);
     this.el.victoryOverlay.classList.add('hidden');
-
     if (!isBattle) {
+      this.setInstantReplay(false);
       this.renderPalette();
     }
+  }
+
+  setInstantReplay(active, label = '') {
+    if (this.el.cinemaBars) this.el.cinemaBars.classList.toggle('active', Boolean(active));
+    if (this.el.replayBadge) this.el.replayBadge.classList.toggle('hidden', !active);
+    if (this.el.replayLabel && label) this.el.replayLabel.textContent = label;
   }
 
   updateCounts({ countA, countB, powerA, powerB }) {

@@ -16,6 +16,17 @@
   <div id="viewport">
     <canvas id="game-canvas"></canvas>
 
+    <!-- SUBTLE CINEMA LETTERBOX BARS & INSTANT REPLAY PILL (Active only during 2-3s Auto Cam Instant Replays) -->
+    <div id="cinema-bars" class="cinema-bars" aria-hidden="true">
+      <div class="cinema-bar top"></div>
+      <div class="cinema-bar bottom"></div>
+    </div>
+    <div id="replay-badge" class="replay-badge hidden" aria-live="polite">
+      <span class="replay-dot"></span>
+      <span class="replay-tag">↺ INSTANT REPLAY</span>
+      <span id="replay-label" class="replay-label">Highlight</span>
+    </div>
+
     <!-- TOP BAR -->
     <header class="top-bar">
       <div class="brand-cluster">

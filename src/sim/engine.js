@@ -68,6 +68,11 @@ export class BattleEngine {
     this.outpostStalemateTimer = { A: 0, B: 0 };
     this.incomingForA = [];
     this.incomingForB = [];
+    this.retiredMeshes = [];
+    this.onSpectacularEvent = null;
+    this.smoothHotspot = { x: 0, z: 0 };
+    this.hasSmoothHotspot = false;
+    this.stickyHeroId = null;
 
     // Pre-allocated spatial grid buckets (zero per-frame allocations)
     this.gridBuckets = Array.from({ length: GRID_COLS * GRID_ROWS }, () => []);
@@ -143,6 +148,26 @@ export class BattleEngine {
     this.outpostStalemateTimer = { A: 0, B: 0 };
     this.incomingForA = [];
     this.incomingForB = [];
+    this.hasSmoothHotspot = false;
+    this.stickyHeroId = null;
+  }
+
+  retireMeshForReplay(group, mesh) {
+    if (!group || !mesh) return;
+    mesh.visible = false;
+    this.retiredMeshes.push({ group, mesh, age: 0 });
+  }
+
+  updateRetiredMeshes(dt) {
+    for (let i = this.retiredMeshes.length - 1; i >= 0; i--) {
+      const r = this.retiredMeshes[i];
+      r.age += dt;
+      // Keep destroyed Tanks/Outposts/Walls/Nests hidden for 2.2s sim-time (~5.5s real-time) so Instant Replays can show them intact before destruction!
+      if (r.age >= 2.2) {
+        r.group.remove(r.mesh);
+        this.retiredMeshes.splice(i, 1);
+      }
+    }
   }
 
   clearAll() {
@@ -150,10 +175,12 @@ export class BattleEngine {
     for (const c of this.corpses) if (c.mesh) this.unitsGroup.remove(c.mesh);
     for (const n of this.nests) this.nestsGroup.remove(n.model.root);
     for (const t of this.terrain) this.terrainGroup.remove(t.model.root);
+    for (const r of this.retiredMeshes) r.group.remove(r.mesh);
     this.units = [];
     this.corpses = [];
     this.nests = [];
     this.terrain = [];
+    this.retiredMeshes = [];
     this.nav.reset();
     this.effects.clear();
     this.running = false;
@@ -324,6 +351,8 @@ export class BattleEngine {
       model.root.rotation.y = facing;
       const popScale = opts.instant ? 1 : 0.01;
       model.root.scale.setScalar(popScale);
+      model.root.userData.replayBody = model.parts.body;
+      if (model.parts.turret) model.root.userData.replayTurret = model.parts.turret;
       this.unitsGroup.add(model.root);
     }
 
@@ -550,8 +579,12 @@ export class BattleEngine {
 
   recordDrama(x, z, label, priority = 1, unitId = null) {
     const now = this.elapsed;
+    const ev = { x, z, label, priority, unitId, time: now };
     if (!this.lastDramaEvent || priority >= this.lastDramaEvent.priority || now - this.lastDramaEvent.time > 2.2) {
-      this.lastDramaEvent = { x, z, label, priority, unitId, time: now };
+      this.lastDramaEvent = ev;
+    }
+    if (priority >= 3.2 && this.onSpectacularEvent) {
+      this.onSpectacularEvent(ev);
     }
   }
 
@@ -578,6 +611,7 @@ export class BattleEngine {
 
     this.elapsed += dt;
 
+    this.updateRetiredMeshes(dt);
     this.updateNests(dt);
     this.updateCorpses(dt);
 
@@ -1002,7 +1036,7 @@ export class BattleEngine {
   destroyOutpost(outpost) {
     if (!outpost.alive) return;
     outpost.alive = false;
-    this.terrainGroup.remove(outpost.model.root);
+    this.retireMeshForReplay(this.terrainGroup, outpost.model.root);
     this.effects.spawnExplosion(outpost.x, outpost.z, 3.2, true);
     this.cameraShake = Math.min(1, this.cameraShake + 0.45);
     const idx = this.terrain.indexOf(outpost);
@@ -1032,7 +1066,7 @@ export class BattleEngine {
       ejected++;
     }
     outpost.occupants.length = 0;
-    this.recordDrama(outpost.x, outpost.z, 'Outpost Collapsed!', 3.2);
+    this.recordDrama(outpost.x, outpost.z, 'Outpost Collapsed!', 4.0);
   }
 
   updateTerrain(dt) {
@@ -1177,7 +1211,7 @@ export class BattleEngine {
         return;
       }
       feat.alive = false;
-      this.terrainGroup.remove(feat.model.root);
+      this.retireMeshForReplay(this.terrainGroup, feat.model.root);
       this.effects.spawnExplosion(feat.x, feat.z, 2.2, feat.type === 'wall');
       const idx = this.terrain.indexOf(feat);
       if (idx !== -1) this.terrain.splice(idx, 1);
@@ -1836,7 +1870,7 @@ export class BattleEngine {
     if (nest.hp <= 0) {
       nest.alive = false;
       this.stats.hillsDestroyed++;
-      this.nestsGroup.remove(nest.model.root);
+      this.retireMeshForReplay(this.nestsGroup, nest.model.root);
       this.effects.spawnDirtPuff(nest.x, nest.z, TEAMS[nest.team].colorInt, 22);
       this.effects.spawnStompWave(nest.x, nest.z, 3.6);
       this.cameraShake = Math.min(1, this.cameraShake + 0.5);
@@ -3953,7 +3987,7 @@ export class BattleEngine {
       }
     }
 
-    this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} Fuel Tank Rupture!`, 3.1);
+    this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} Fuel Tank Rupture!`, 3.7);
   }
 
   killUnit(u, attacker, dirX, dirZ) {
@@ -3981,7 +4015,7 @@ export class BattleEngine {
     // AI Murderbot core overload pulse on death!
     if (u.type === 'terminator') {
       this.effects.spawnArcaneExplosion(u.x, u.z, 2.8);
-      this.recordDrama(u.x, u.z, 'Murderbot Terminated!', 3.1);
+      this.recordDrama(u.x, u.z, 'Murderbot Terminated!', 3.45);
     }
 
     // WWII Flamethrower volatile fuel tank explodes on death (if not already ruptured by an incoming hit)!
@@ -4018,9 +4052,9 @@ export class BattleEngine {
         }
       }
       this.onFeedEvent(`💥 A ${TEAMS[u.team].label} Tank exploded in a massive fireball!`, attacker ? attacker.team : 'neutral');
-      this.recordDrama(u.x, u.z, 'Tank Exploded!', 3.8);
-      // Remove blown-up tank hull completely (replaced by flying steel debris & scorched crater!)
-      this.unitsGroup.remove(u.model.root);
+      this.recordDrama(u.x, u.z, 'Tank Exploded!', 4.5);
+      // Keep blown-up tank hull hidden briefly so Instant Replays can show it intact before exploding!
+      this.retireMeshForReplay(this.unitsGroup, u.model.root);
       return;
     }
 
@@ -4031,10 +4065,12 @@ export class BattleEngine {
       this.recordDrama(u.x, u.z, 'Rainbow Splashdown!', 2.4);
     } else if (u.type === 'trex') {
       this.onFeedEvent(`🦖 A ${TEAMS[u.team].label} T-Rex has fallen!`, attacker ? attacker.team : 'neutral');
-      this.recordDrama(u.x, u.z, 'Fallen T-Rex!', 3.6);
+      this.recordDrama(u.x, u.z, 'Fallen T-Rex!', 4.2);
     } else if (u.type === 'cyclops') {
       this.onFeedEvent(`👁️ A ${TEAMS[u.team].label} Cyclops toppled!`, attacker ? attacker.team : 'neutral');
-      this.recordDrama(u.x, u.z, 'Fallen Cyclops!', 3.5);
+      this.recordDrama(u.x, u.z, 'Fallen Cyclops!', 4.1);
+    } else if (u.type === 'elephant') {
+      this.recordDrama(u.x, u.z, 'Fallen Elephant!', 3.85);
     }
 
     const mesh = u.model ? u.model.root : null;
@@ -4660,15 +4696,22 @@ export class BattleEngine {
         center: { x: 0, z: 0 },
         hotspot: { x: 0, z: 0 },
         spread: 14,
+        battleAxis: { x: 1, z: 0 },
+        teamACenter: { x: -10, z: 0 },
+        teamBCenter: { x: 10, z: 0 },
         hero: null,
         drama: this.lastDramaEvent,
       };
     }
 
     let sumX = 0, sumZ = 0, count = 0;
+    let ax = 0, az = 0, aCount = 0;
+    let bx = 0, bz = 0, bCount = 0;
     let minX = 99, maxX = -99, minZ = 99, maxZ = -99;
     for (const u of alive) {
       sumX += u.x; sumZ += u.z; count++;
+      if (u.team === 'A') { ax += u.x; az += u.z; aCount++; }
+      else { bx += u.x; bz += u.z; bCount++; }
       if (u.x < minX) minX = u.x;
       if (u.x > maxX) maxX = u.x;
       if (u.z < minZ) minZ = u.z;
@@ -4676,6 +4719,8 @@ export class BattleEngine {
     }
     for (const n of standingNests) {
       sumX += n.x; sumZ += n.z; count++;
+      if (n.team === 'A') { ax += n.x; az += n.z; aCount++; }
+      else { bx += n.x; bz += n.z; bCount++; }
       if (n.x < minX) minX = n.x;
       if (n.x > maxX) maxX = n.x;
       if (n.z < minZ) minZ = n.z;
@@ -4684,7 +4729,16 @@ export class BattleEngine {
     const center = { x: sumX / count, z: sumZ / count };
     const spread = Math.max(8, Math.hypot(maxX - minX, maxZ - minZ));
 
-    let hotspot = { ...center };
+    const teamACenter = aCount > 0 ? { x: ax / aCount, z: az / aCount } : { x: center.x - 6, z: center.z };
+    const teamBCenter = bCount > 0 ? { x: bx / bCount, z: bz / bCount } : { x: center.x + 6, z: center.z };
+    const adx = teamBCenter.x - teamACenter.x;
+    const adz = teamBCenter.z - teamACenter.z;
+    const aLen = Math.hypot(adx, adz);
+    const battleAxis = aLen > 1.2 ? { x: adx / aLen, z: adz / aLen } : { x: 1, z: 0 };
+
+    // Smooth low-pass filtered combat hotspot (eliminates single-frame teleporting/twitching!)
+    let rawHotX = center.x;
+    let rawHotZ = center.z;
     if (this.hotspots.length > 0) {
       let hx = 0, hz = 0, hw = 0;
       for (const h of this.hotspots) {
@@ -4692,33 +4746,55 @@ export class BattleEngine {
         hz += h.z * h.weight;
         hw += h.weight;
       }
-      hotspot = { x: hx / hw, z: hz / hw };
+      rawHotX = hx / hw;
+      rawHotZ = hz / hw;
+    } else if (aCount > 0 && bCount > 0) {
+      rawHotX = (teamACenter.x + teamBCenter.x) * 0.5;
+      rawHotZ = (teamACenter.z + teamBCenter.z) * 0.5;
     }
 
+    if (!this.hasSmoothHotspot) {
+      this.smoothHotspot.x = rawHotX;
+      this.smoothHotspot.z = rawHotZ;
+      this.hasSmoothHotspot = true;
+    } else {
+      // Gentle smoothing so hotspot drifts smoothly toward sustained clash zones
+      this.smoothHotspot.x += (rawHotX - this.smoothHotspot.x) * 0.08;
+      this.smoothHotspot.z += (rawHotZ - this.smoothHotspot.z) * 0.08;
+    }
+
+    // Sticky Hero selection (adds stickiness bonus to current hero so close-up shots never flicker between units!)
     let hero = null;
     let heroScore = -1;
     for (const u of alive) {
       let s = 1;
-      if (u.type === 'trex' || u.type === 'cyclops') s = 9;
-      else if (u.type === 'tank') s = 8.5;
-      else if (u.type === 'ape') s = 7.5;
-      else if (u.type === 'unicorn') s = 6 + u.chargeMomentum * 4;
+      if (u.type === 'trex' || u.type === 'cyclops') s = 10;
+      else if (u.type === 'elephant') s = 9.4;
+      else if (u.type === 'tank') s = 9.0;
+      else if (u.type === 'ape') s = 8.0;
+      else if (u.type === 'terminator') s = 7.4;
+      else if (u.type === 'unicorn') s = 6.5 + u.chargeMomentum * 3.5;
       else if (u.type === 'flamethrower') s = 6.2;
-      else if (u.type === 'ant' && u.carryingCorpseId) s = 6.5;
-      else if (u.fleeTimer > 0) s = 5.8;
-      else if (u.type === 'soldier' && u.burstLeft > 0) s = 4;
-      else if (u.type === 'zombie' || u.type === 'roman') s = 3.5;
-      if (u.attackAnim > 0.2) s += 2.5;
+      else if (u.type === 'mage') s = 5.6;
+      else if (u.type === 'ant' && u.carryingCorpseId) s = 5.5;
+      else if (u.type === 'soldier' || u.type === 'elf_archer' || u.type === 'roman_spearman') s = 4.2;
+      else if (u.type === 'zombie' || u.type === 'roman') s = 3.6;
+      if (u.attackAnim > 0.2) s += 1.6;
+      if (u.id === this.stickyHeroId) s += 3.2; // Strong hysteresis prevents rapid hero-switching!
       if (s > heroScore) {
         heroScore = s;
         hero = u;
       }
     }
+    this.stickyHeroId = hero ? hero.id : null;
 
     return {
       center,
-      hotspot,
+      hotspot: { x: this.smoothHotspot.x, z: this.smoothHotspot.z },
       spread,
+      battleAxis,
+      teamACenter,
+      teamBCenter,
       hero,
       drama: this.lastDramaEvent,
     };

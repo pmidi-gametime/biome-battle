@@ -5,6 +5,7 @@ import { createPlainsDiorama } from './scene/diorama.js';
 import { generateUnitThumbnails } from './scene/thumbnails.js';
 import { EffectsManager, SoundSynth } from './sim/effects.js';
 import { BattleEngine, MAX_TOTAL_UNITS } from './sim/engine.js';
+import { InstantReplayManager } from './sim/replay.js';
 import { CameraDirector } from './camera/director.js';
 import { UIController } from './ui/controller.js';
 
@@ -28,6 +29,22 @@ const director = new CameraDirector(camera);
 
 let ui = null;
 const engine = new BattleEngine(scene, effects);
+const instantReplay = new InstantReplayManager(scene, engine, effects);
+
+effects.onVfxEvent = (kind, args) => instantReplay.recordVfx(kind, args);
+engine.onSpectacularEvent = (ev) => {
+  if (phase === 'battle' && director.preset === 'auto') {
+    instantReplay.notifySpectacular(ev);
+  }
+};
+
+function cancelInstantReplay() {
+  if (instantReplay.active || instantReplay.pendingEvent) {
+    instantReplay.cancel();
+    director.endInstantReplay();
+    if (ui) ui.setInstantReplay(false);
+  }
+}
 
 // --- PLANNING STATE & BATTLE-DRAW BRUSH ---
 const BATTLE_SIM_SPEED = 0.4;
@@ -50,6 +67,8 @@ function setPhase(nextPhase) {
 }
 
 function loadPreset(preset) {
+  cancelInstantReplay();
+  instantReplay.reset();
   engine.clearAll();
   undoStack.length = 0;
 
@@ -99,6 +118,8 @@ function randomizeTerrain() {
 }
 
 function restageSetup() {
+  cancelInstantReplay();
+  instantReplay.reset();
   engine.restoreSavedRoster();
   undoStack.length = 0;
   victoryDelayTimer = 0;
@@ -137,6 +158,8 @@ function requestStartBattle() {
   }
 
   sound.unlock();
+  cancelInstantReplay();
+  instantReplay.reset();
   victoryDelayTimer = 0;
   director.setBattleDefaultManual();
   ui.setActiveCamera('manual');
@@ -145,6 +168,8 @@ function requestStartBattle() {
 }
 
 function rematchBattle() {
+  cancelInstantReplay();
+  instantReplay.reset();
   engine.restoreSavedRoster();
   victoryDelayTimer = 0;
   director.setBattleDefaultManual();
@@ -154,6 +179,8 @@ function rematchBattle() {
 }
 
 function newBattle() {
+  cancelInstantReplay();
+  instantReplay.reset();
   engine.clearAll();
   undoStack.length = 0;
   victoryDelayTimer = 0;
@@ -188,7 +215,10 @@ ui = new UIController({
     ui.updateCounts(engine.getTeamCounts());
   },
   onRandomizeTerrain: () => randomizeTerrain(),
-  onSelectCamera: (cam) => director.setPreset(cam),
+  onSelectCamera: (cam) => {
+    if (cam !== 'auto') cancelInstantReplay();
+    director.setPreset(cam);
+  },
   onRematch: () => rematchBattle(),
   onEditSetup: () => restageSetup(),
   onNewBattle: () => newBattle(),
@@ -201,6 +231,7 @@ let spaceHeld = false;
 const keysHeld = new Set();
 
 function activateManualCamera() {
+  if (instantReplay.active) cancelInstantReplay();
   if (director.preset !== 'manual') {
     director.setPreset('manual');
     ui.setActiveCamera('manual');
@@ -452,8 +483,8 @@ window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (phase === 'battle') {
     if (k === '1') { director.setPreset('auto'); ui.setActiveCamera('auto'); }
-    else if (k === '2') { director.setPreset('wide'); ui.setActiveCamera('wide'); }
-    else if (k === '3') { director.setPreset('manual'); ui.setActiveCamera('manual'); }
+    else if (k === '2') { cancelInstantReplay(); director.setPreset('wide'); ui.setActiveCamera('wide'); }
+    else if (k === '3') { cancelInstantReplay(); director.setPreset('manual'); ui.setActiveCamera('manual'); }
     else if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
       keysHeld.add(k);
       activateManualCamera();
@@ -517,8 +548,31 @@ function animate(now) {
   }
 
   const simDt = phase === 'battle' ? rawDt * BATTLE_SIM_SPEED : rawDt;
-  engine.update(simDt);
-  director.update(rawDt, engine);
+
+  if (phase === 'battle' && instantReplay.active) {
+    const stillPlaying = instantReplay.updateReplay(rawDt);
+    const replayProgress = Math.min(1, instantReplay.replayWallElapsed / Math.max(0.1, instantReplay.replayWallDuration));
+    director.updateInstantReplay(rawDt, replayProgress);
+    if (!stillPlaying) {
+      director.endInstantReplay();
+      ui.setInstantReplay(false);
+    }
+  } else {
+    engine.update(simDt);
+    if (phase === 'battle') {
+      instantReplay.recordFrame(simDt);
+      const allowReplay = director.preset === 'auto' && victoryDelayTimer < 0.8;
+      if (instantReplay.maybeStartReplay(rawDt, allowReplay)) {
+        director.beginInstantReplay(instantReplay.replayEvent);
+        ui.setInstantReplay(true, instantReplay.replayEvent.label);
+        director.updateInstantReplay(0.001, 0);
+      } else {
+        director.update(rawDt, engine);
+      }
+    } else {
+      director.update(rawDt, engine);
+    }
+  }
 
   // Keep Ant Hill, Outpost & Large-Unit 3D health bars cleanly facing the broadcast camera
   for (const n of engine.nests) {
@@ -538,7 +592,7 @@ function animate(now) {
   }
 
   if (phase === 'battle') {
-    if (engine.finished) {
+    if (engine.finished && !instantReplay.active) {
       victoryDelayTimer += rawDt;
     }
     uiSyncTimer += rawDt;
@@ -546,7 +600,7 @@ function animate(now) {
       uiSyncTimer = 0;
       ui.updateCounts(engine.getTeamCounts());
       ui.updateBattleTelemetry(engine.elapsed, director.statusLabel);
-      if (engine.finished && victoryDelayTimer >= 1.0) {
+      if (engine.finished && !instantReplay.active && victoryDelayTimer >= 1.0) {
         ui.showVictory(engine.winner);
       }
     }

@@ -326,6 +326,14 @@ export class EffectsManager {
     this.swirlClouds = [];
     this.maxDecals = 90;
     this.maxParticles = 400;
+    this.inReplay = false;
+    this.onVfxEvent = null;
+  }
+
+  emitVfx(kind, ...args) {
+    if (!this.inReplay && this.onVfxEvent) {
+      this.onVfxEvent(kind, args);
+    }
   }
 
   clear() {
@@ -378,6 +386,7 @@ export class EffectsManager {
    * Classic cartoon swirling dust cloud when Cats attack in mass or in Cornered Fury!
    */
   spawnCatFightCloud(x, z, scale = 1.0) {
+    this.emitVfx('catCloud', x, z, scale);
     // Avoid stacking too many clouds on the exact same spot
     for (const existing of this.swirlClouds) {
       if (Math.hypot(existing.x - x, existing.z - z) < 1.8) {
@@ -493,6 +502,7 @@ export class EffectsManager {
   }
 
   spawnArcaneExplosion(x, z, radius = 3.4) {
+    this.emitVfx('arcaneExplosion', x, z, radius);
     const y = getTerrainHeight(x, z) + 0.4;
     this.spawnRingPulse(x, z, 0xb86bff, radius * 1.12);
     this.spawnRingPulse(x, z, 0x6bf7ff, radius * 0.78);
@@ -518,6 +528,7 @@ export class EffectsManager {
   }
 
   spawnPlasmaBeam(x1, y1, z1, x2, y2, z2) {
+    this.emitVfx('plasmaBeam', x1, y1, z1, x2, y2, z2);
     const start = new THREE.Vector3(x1, y1, z1);
     const end = new THREE.Vector3(x2, y2, z2);
     const dist = start.distanceTo(end);
@@ -531,6 +542,7 @@ export class EffectsManager {
   }
 
   spawnFlameJet(sx, sy, sz, dirX, dirZ) {
+    this.emitVfx('flameJet', sx, sy, sz, dirX, dirZ);
     // Rich roaring stream of fireballs shooting cleanly across the cone!
     for (let i = 0; i < 9; i++) {
       const spread = (Math.random() - 0.5) * 0.42;
@@ -558,6 +570,7 @@ export class EffectsManager {
   }
 
   spawnExplosion(x, z, radius = 3.6, isRock = false) {
+    this.emitVfx('explosion', x, z, radius, isRock);
     const y = getTerrainHeight(x, z) + 0.35;
     this.spawnRingPulse(x, z, isRock ? 0xd9c5a0 : 0xff8c1a, radius * 1.15);
 
@@ -609,6 +622,7 @@ export class EffectsManager {
    * Massive multi-stage ammo-rack explosion when a Tank is destroyed!
    */
   spawnTankDeathExplosion(x, z) {
+    this.emitVfx('tankDeath', x, z);
     const y = getTerrainHeight(x, z) + 0.6;
     // Double expanding shockwave rings
     this.spawnRingPulse(x, z, 0xfff078, 5.8);
@@ -677,6 +691,7 @@ export class EffectsManager {
   }
 
   spawnRainbowBlood(x, y, z, intensity = 1) {
+    this.emitVfx('rainbowBlood', x, y, z, intensity);
     const count = Math.round(7 * intensity);
     for (let i = 0; i < count; i++) {
       const col = RAINBOW_COLORS[i % RAINBOW_COLORS.length];
@@ -710,6 +725,7 @@ export class EffectsManager {
   }
 
   spawnTracer(x1, y1, z1, x2, y2, z2) {
+    this.emitVfx('tracer', x1, y1, z1, x2, y2, z2);
     const start = new THREE.Vector3(x1, y1, z1);
     const end = new THREE.Vector3(x2, y2, z2);
     const dist = start.distanceTo(end);
@@ -743,6 +759,7 @@ export class EffectsManager {
   }
 
   spawnStompWave(x, z, radius = 4.0) {
+    this.emitVfx('stompWave', x, z, radius);
     const mat = new THREE.MeshBasicMaterial({
       color: 0xf7e7c2,
       transparent: true,
@@ -819,6 +836,7 @@ export class EffectsManager {
   }
 
   spawnRingPulse(x, z, colorHex, maxRadius = 2.2) {
+    this.emitVfx('ringPulse', x, z, colorHex, maxRadius);
     const mat = new THREE.MeshBasicMaterial({
       color: colorHex,
       transparent: true,
@@ -855,8 +873,9 @@ export class EffectsManager {
     }
   }
 
-  update(dt) {
-    // Update arcing projectiles (Tank shells & Cyclops boulders)
+  update(dt, opts = {}) {
+    // Update arcing projectiles (Tank shells & Cyclops boulders) — skipped during slow-mo Instant Replay!
+    if (!opts.skipProjectiles) {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const pr = this.projectiles[i];
       pr.t += dt;
@@ -905,6 +924,7 @@ export class EffectsManager {
         this.projectiles.splice(i, 1);
         if (pr.onImpact) pr.onImpact(pr.tx, pr.tz);
       }
+    }
     }
 
     // Update cartoon swirling Cat fight dust clouds!
