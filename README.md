@@ -1,4 +1,4 @@
-# BIOME — Toy-Box Battle Sandbox
+# BIOME BATTLES — Toy-Box Battle Sandbox
 
 A 3D browser battle sandbox built with Three.js where you paint armies across a tabletop diorama and watch them clash with unique unit mechanics.
 
