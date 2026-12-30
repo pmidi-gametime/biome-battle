@@ -2,6 +2,8 @@ import {
   ACTIVE_UNIT_ORDER,
   MATCHUP_PRESETS,
   TEAMS,
+  TERRAIN_DEFS,
+  TERRAIN_ORDER,
   UNIT_DEFS,
   UPCOMING_UNITS,
 } from '../config/units.js';
@@ -24,6 +26,10 @@ const UNIT_ICONS = {
   cyclops: '👁️',
   elf_archer: '🏹',
   mage: '🧙',
+  wall: '🧱',
+  lake: '🌊',
+  mud: '🟤',
+  tree: '🌳',
 };
 
 export class UIController {
@@ -31,7 +37,9 @@ export class UIController {
     this.cb = callbacks;
     this.unitThumbnails = unitThumbnails;
     this.phase = 'plan'; // 'plan' | 'battle'
+    this.selectedKind = 'unit'; // 'unit' | 'terrain'
     this.selectedUnit = 'ant';
+    this.selectedTerrain = 'wall';
     this.category = 'all';
     this.tool = 'paint'; // 'paint' | 'erase'
     this.muted = false;
@@ -96,12 +104,42 @@ export class UIController {
   renderPalette() {
     this.el.unitPalette.innerHTML = '';
 
+    // Terrain Modifier Brushes tab!
+    if (this.category === 'terrain') {
+      for (const tid of TERRAIN_ORDER) {
+        const def = TERRAIN_DEFS[tid];
+        const isSel = this.selectedKind === 'terrain' && this.selectedTerrain === tid;
+        const card = document.createElement('button');
+        card.className = `unit-card ${isSel ? 'selected' : ''}`;
+        card.dataset.terrain = tid;
+        card.title = def.shortDesc;
+        const thumbUrl = this.unitThumbnails[`terrain_${tid}`];
+        const iconHtml = thumbUrl
+          ? `<img class="unit-thumb" src="${thumbUrl}" alt="${def.name}" />`
+          : `${UNIT_ICONS[tid] || '🗺️'}`;
+        card.innerHTML = `
+          <span class="unit-icon">${iconHtml}</span>
+          <span class="unit-name">${def.name}</span>
+          <span class="unit-sub">${def.role.split('•')[0].trim()}</span>
+        `;
+        card.addEventListener('click', () => {
+          this.selectedKind = 'terrain';
+          this.selectedTerrain = tid;
+          this.setTool('paint');
+          this.renderPalette();
+        });
+        this.el.unitPalette.appendChild(card);
+      }
+      return;
+    }
+
     for (const id of ACTIVE_UNIT_ORDER) {
       const def = UNIT_DEFS[id];
       if (this.category !== 'all' && def.category !== this.category) continue;
 
+      const isSel = this.selectedKind === 'unit' && this.selectedUnit === id;
       const card = document.createElement('button');
-      card.className = `unit-card ${this.selectedUnit === id ? 'selected' : ''}`;
+      card.className = `unit-card ${isSel ? 'selected' : ''}`;
       card.dataset.unit = id;
       const thumbUrl = this.unitThumbnails[id];
       const iconHtml = thumbUrl
@@ -114,24 +152,11 @@ export class UIController {
         <span class="unit-sub">${def.role.split('•')[0].trim()}</span>
       `;
       card.addEventListener('click', () => {
+        this.selectedKind = 'unit';
         this.selectedUnit = id;
         this.setTool('paint');
         this.renderPalette();
       });
-      this.el.unitPalette.appendChild(card);
-    }
-
-    // Show locked upcoming roster units so the full roadmap is visible
-    for (const up of UPCOMING_UNITS) {
-      if (this.category !== 'all' && up.category !== this.category) continue;
-      const card = document.createElement('div');
-      card.className = 'unit-card upcoming';
-      card.title = `${up.name} (Coming Next): ${up.hint}`;
-      card.innerHTML = `
-        <span class="unit-icon">${UNIT_ICONS[up.id] || '🔒'}</span>
-        <span class="unit-name">${up.name}</span>
-        <span class="unit-sub">Coming soon</span>
-      `;
       this.el.unitPalette.appendChild(card);
     }
   }

@@ -1,7 +1,8 @@
 import * as THREE from '../../vendor/three.module.min.js';
-import { ARENA, TEAMS, UNIT_DEFS } from '../config/units.js';
+import { ARENA, TEAMS, TERRAIN_DEFS, UNIT_DEFS } from '../config/units.js';
 import { getTerrainHeight } from '../scene/diorama.js';
 import { createAntNestModel, createUnitModel } from '../scene/models.js';
+import { createTerrainPropModel } from '../scene/terrainProps.js';
 import { SWARM_TYPES, SwarmInstancedRenderer } from '../scene/swarmRenderer.js';
 
 const MAX_ANTS_PER_TEAM = 220;
@@ -25,13 +26,15 @@ export class BattleEngine {
 
     this.unitsGroup = new THREE.Group();
     this.nestsGroup = new THREE.Group();
-    scene.add(this.unitsGroup, this.nestsGroup);
+    this.terrainGroup = new THREE.Group();
+    scene.add(this.terrainGroup, this.unitsGroup, this.nestsGroup);
     this.swarmRenderer = new SwarmInstancedRenderer(scene);
 
     this.nextId = 1;
     this.units = [];
     this.corpses = [];
     this.nests = [];
+    this.terrain = [];
 
     this.running = false;
     this.finished = false;
@@ -39,6 +42,7 @@ export class BattleEngine {
     this.elapsed = 0;
 
     this.savedRoster = [];
+    this.savedTerrain = [];
 
     this.stats = {
       killsA: 0,
@@ -133,13 +137,67 @@ export class BattleEngine {
     for (const u of this.units) if (u.model) this.unitsGroup.remove(u.model.root);
     for (const c of this.corpses) if (c.mesh) this.unitsGroup.remove(c.mesh);
     for (const n of this.nests) this.nestsGroup.remove(n.model.root);
+    for (const t of this.terrain) this.terrainGroup.remove(t.model.root);
     this.units = [];
     this.corpses = [];
     this.nests = [];
+    this.terrain = [];
     this.effects.clear();
     this.running = false;
     this.resetStats();
     this.swarmRenderer.sync(this.units, this.corpses, 0, false, null);
+  }
+
+  spawnTerrain(type, x, z, rotationY = 0) {
+    const def = TERRAIN_DEFS[type];
+    if (!def || this.terrain.length >= 280) return null;
+
+    const cx = THREE.MathUtils.clamp(x, -ARENA.HALF_W + 1.8, ARENA.HALF_W - 1.8);
+    const cz = THREE.MathUtils.clamp(z, -ARENA.HALF_D + 1.8, ARENA.HALF_D - 1.8);
+    const model = createTerrainPropModel(type, cx, cz, rotationY, false);
+    this.terrainGroup.add(model.root);
+
+    const feat = {
+      id: this.nextId++,
+      type,
+      def,
+      x: cx,
+      z: cz,
+      rotationY,
+      radius: def.radius,
+      hp: def.hp || 9999,
+      maxHp: def.hp || 9999,
+      alive: true,
+      burning: false,
+      burnTimer: 0,
+      model,
+    };
+    this.terrain.push(feat);
+    return feat;
+  }
+
+  removeTerrainById(id) {
+    const idx = this.terrain.findIndex((t) => t.id === id);
+    if (idx === -1) return false;
+    this.terrainGroup.remove(this.terrain[idx].model.root);
+    this.terrain.splice(idx, 1);
+    return true;
+  }
+
+  eraseTerrainNear(x, z, radius) {
+    let removed = 0;
+    for (let i = this.terrain.length - 1; i >= 0; i--) {
+      const t = this.terrain[i];
+      const dx = t.x - x;
+      const dz = t.z - z;
+      const hitR = radius + t.radius * 0.55;
+      if (dx * dx + dz * dz <= hitR * hitR) {
+        this.terrainGroup.remove(t.model.root);
+        this.terrain.splice(i, 1);
+        removed++;
+      }
+    }
+    return removed;
   }
 
   clearTeam(teamId) {
@@ -275,10 +333,19 @@ export class BattleEngine {
       x: u.x,
       z: u.z,
     }));
+    this.savedTerrain = this.terrain.map((t) => ({
+      type: t.type,
+      x: t.x,
+      z: t.z,
+      rotationY: t.rotationY,
+    }));
   }
 
   restoreSavedRoster() {
     this.clearAll();
+    for (const t of this.savedTerrain) {
+      this.spawnTerrain(t.type, t.x, t.z, t.rotationY);
+    }
     for (const item of this.savedRoster) {
       this.spawnUnit(item.type, item.team, item.x, item.z, { instant: true });
     }
@@ -404,6 +471,7 @@ export class BattleEngine {
     this.elapsed += dt;
 
     this.updateNests(dt);
+    this.updateTerrain(dt);
     this.updateCorpses(dt);
 
     // Prune dead units once per frame so this.units only holds living units (keeps cap & loops tight!)
@@ -502,6 +570,7 @@ export class BattleEngine {
     }
 
     this.applySeparation(allSurfaced, dt);
+    this.applyTerrainObstacles(allSurfaced, dt);
 
     for (const u of this.units) {
       if (!u.alive || u.burrowState === 'digging') continue;
@@ -516,6 +585,197 @@ export class BattleEngine {
 
     // Batch-sync ALL instanced swarm units (Ants, Rats, Zombies, Soldiers) in ~12 GPU draw calls!
     this.swarmRenderer.sync(this.units, this.corpses, this.elapsed, this.finished, this.winner);
+  }
+
+  updateTerrain(dt) {
+    for (let i = this.terrain.length - 1; i >= 0; i--) {
+      const t = this.terrain[i];
+      if (!t.alive) continue;
+
+      if (t.type === 'tree' && t.burning) {
+        t.burnTimer += dt;
+        t.hp -= 12 * dt;
+        if (t.model.fireAura) {
+          t.model.fireAura.visible = true;
+          const f = 0.85 + Math.sin(this.elapsed * 22 + t.id) * 0.22;
+          t.model.fireAura.scale.set(f, 0.9 + Math.cos(this.elapsed * 27 + t.id) * 0.25, f);
+          t.model.fireAura.rotation.y += dt * 5.0;
+        }
+        if (Math.random() < dt * 4.5) {
+          this.effects.spawnParticle(
+            t.x + (Math.random() - 0.5) * 1.2,
+            getTerrainHeight(t.x, t.z) + 2.4,
+            t.z + (Math.random() - 0.5) * 1.2,
+            (Math.random() - 0.5) * 0.9,
+            2.4,
+            (Math.random() - 0.5) * 0.9,
+            Math.random() > 0.4 ? 0xff9224 : 0x454240,
+            0.16,
+            0.65,
+            -2.0,
+            false
+          );
+        }
+        // Spread fire to neighboring trees in dense forests!
+        if (t.burnTimer > 1.8) {
+          t.burnTimer = 0;
+          for (const other of this.terrain) {
+            if (other.alive && other.type === 'tree' && !other.burning && Math.hypot(other.x - t.x, other.z - t.z) <= 3.8) {
+              other.burning = true;
+            }
+          }
+        }
+        if (t.hp <= 0) {
+          t.alive = false;
+          this.terrainGroup.remove(t.model.root);
+          this.effects.spawnHitPuff(t.x, getTerrainHeight(t.x, t.z) + 1.0, t.z, 0x5c4a3c, 10);
+          this.terrain.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  damageTerrain(feat, amount, isFire = false) {
+    if (!feat.alive) return;
+    if (feat.type === 'tree' && isFire) {
+      feat.burning = true;
+    }
+    if (feat.type !== 'wall' && feat.type !== 'tree') return;
+    feat.hp -= amount;
+    if (Math.random() < 0.65) {
+      const col = feat.type === 'wall' ? 0x9ea5b0 : 0x6cb84e;
+      this.effects.spawnHitPuff(feat.x, getTerrainHeight(feat.x, feat.z) + 1.0, feat.z, col, 4);
+    }
+    if (feat.hp <= 0) {
+      feat.alive = false;
+      this.terrainGroup.remove(feat.model.root);
+      this.effects.spawnExplosion(feat.x, feat.z, 2.2, feat.type === 'wall');
+      const idx = this.terrain.indexOf(feat);
+      if (idx !== -1) this.terrain.splice(idx, 1);
+    }
+  }
+
+  /**
+   * Computes terrain speed modifier (Lake = wading slow + extinguishes fire; Mud = sticky bog slow + breaks charge).
+   */
+  getTerrainMoveMultiplier(u, dt) {
+    if (this.terrain.length === 0) return 1.0;
+    let mult = 1.0;
+    let inWater = false;
+    let inMud = false;
+
+    for (let i = 0; i < this.terrain.length; i++) {
+      const t = this.terrain[i];
+      if (!t.alive || (t.type !== 'lake' && t.type !== 'mud')) continue;
+      const dx = u.x - t.x;
+      const dz = u.z - t.z;
+      if (dx * dx + dz * dz <= t.radius * t.radius) {
+        if (t.type === 'lake') inWater = true;
+        else inMud = true;
+      }
+    }
+
+    if (inWater) {
+      mult = u.type === 'tank' ? 0.55 : 0.38;
+      if (u.burnTimer > 0) {
+        u.burnTimer = 0;
+        if (u.model?.parts.fireAura) u.model.parts.fireAura.visible = false;
+        this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.8, u.z, 0xe8f6ff, 4);
+      }
+      if (Math.random() < dt * 4.5) {
+        this.effects.spawnParticle(
+          u.x + (Math.random() - 0.5) * 0.5,
+          getTerrainHeight(u.x, u.z) + 0.2,
+          u.z + (Math.random() - 0.5) * 0.5,
+          (Math.random() - 0.5) * 1.4,
+          1.8,
+          (Math.random() - 0.5) * 1.4,
+          Math.random() > 0.4 ? 0xb5ecff : 0xffffff,
+          0.09,
+          0.36,
+          12,
+          false
+        );
+      }
+    } else if (inMud) {
+      mult = u.type === 'tank' ? 0.52 : 0.45;
+      if (u.type === 'unicorn') u.chargeMomentum = 0;
+      if (Math.random() < dt * 3.8) {
+        this.effects.spawnParticle(
+          u.x + (Math.random() - 0.5) * 0.4,
+          getTerrainHeight(u.x, u.z) + 0.16,
+          u.z + (Math.random() - 0.5) * 0.4,
+          (Math.random() - 0.5) * 1.2,
+          1.4,
+          (Math.random() - 0.5) * 1.2,
+          0x634023,
+          0.09,
+          0.35,
+          14,
+          false
+        );
+      }
+    }
+    return mult;
+  }
+
+  /**
+   * Checks if any solid Stone Wall sits directly along a straight bullet/plasma line of sight.
+   */
+  findWallBlockingShot(x1, z1, x2, z2) {
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+    const lenSq = dx * dx + dz * dz;
+    if (lenSq < 0.01) return null;
+
+    let closestWall = null;
+    let closestT = 1.0;
+
+    for (let i = 0; i < this.terrain.length; i++) {
+      const t = this.terrain[i];
+      if (!t.alive || t.type !== 'wall') continue;
+      const proj = ((t.x - x1) * dx + (t.z - z1) * dz) / lenSq;
+      if (proj <= 0.05 || proj >= 0.95) continue;
+      const px = x1 + proj * dx;
+      const pz = z1 + proj * dz;
+      const distSq = (t.x - px) * (t.x - px) + (t.z - pz) * (t.z - pz);
+      if (distSq <= t.radius * t.radius && proj < closestT) {
+        closestT = proj;
+        closestWall = t;
+      }
+    }
+    return closestWall;
+  }
+
+  /**
+   * Smoothly pushes units around solid Stone Walls & Tree trunks with tangent steering so troops flow around cover!
+   */
+  applyTerrainObstacles(alive, dt) {
+    if (this.terrain.length === 0) return;
+    for (let tIdx = 0; tIdx < this.terrain.length; tIdx++) {
+      const obs = this.terrain[tIdx];
+      if (!obs.alive || (obs.type !== 'wall' && obs.type !== 'tree')) continue;
+      const searchR = obs.radius + 1.9;
+      this.forEachNearby(obs.x, obs.z, searchR, (u) => {
+        const dx = u.x - obs.x;
+        const dz = u.z - obs.z;
+        const minDist = u.def.radius + obs.radius;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < minDist * minDist && distSq > 0.00001) {
+          const dist = Math.sqrt(distSq);
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const overlap = minDist - dist;
+          u.x += nx * overlap;
+          u.z += nz * overlap;
+          // Gentle tangent slide along obstacle perimeter so armies funnel cleanly around walls & trees!
+          const dirSign = (u.facing >= 0 ? 1 : -1) * (u.id % 2 === 0 ? 1 : -1);
+          const slide = u.def.speed * 0.55 * dt;
+          u.x += -nz * dirSign * slide;
+          u.z += nx * dirSign * slide;
+        }
+      });
+    }
   }
 
   updateNests(dt) {
@@ -954,16 +1214,20 @@ export class BattleEngine {
     const targetRadius = targetIsNest ? target.radius : target.def.radius;
     const effectiveRange = u.def.attackRange + targetRadius * 0.85;
 
+    // Terrain movement slowdown (Lake wading & Mud bogs!)
+    const terrainMult = this.getTerrainMoveMultiplier(u, dt);
+    const stepDt = dt * terrainMult;
+
     // --- RANGED SNIPER: ELF ARCHER ---
     if (u.type === 'elf_archer') {
       if (!targetIsNest && dist < u.def.kiteRange) {
-        u.x -= nx * u.def.speed * 0.8 * dt;
-        u.z -= nz * u.def.speed * 0.8 * dt;
-        u.walkPhase += dt * 11;
+        u.x -= nx * u.def.speed * 0.8 * stepDt;
+        u.z -= nz * u.def.speed * 0.8 * stepDt;
+        u.walkPhase += stepDt * 11;
       } else if (dist > effectiveRange * 0.92) {
-        u.x += nx * u.def.speed * dt;
-        u.z += nz * u.def.speed * dt;
-        u.walkPhase += dt * 11;
+        u.x += nx * u.def.speed * stepDt;
+        u.z += nz * u.def.speed * stepDt;
+        u.walkPhase += stepDt * 11;
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
         this.fireElfArrow(u, target, targetIsNest);
@@ -975,13 +1239,13 @@ export class BattleEngine {
     // --- RANGED EXPLOSIVE CASTER: MAGE ---
     if (u.type === 'mage') {
       if (!targetIsNest && dist < u.def.kiteRange) {
-        u.x -= nx * u.def.speed * 0.72 * dt;
-        u.z -= nz * u.def.speed * 0.72 * dt;
-        u.walkPhase += dt * 8;
+        u.x -= nx * u.def.speed * 0.72 * stepDt;
+        u.z -= nz * u.def.speed * 0.72 * stepDt;
+        u.walkPhase += stepDt * 8;
       } else if (dist > effectiveRange * 0.9) {
-        u.x += nx * u.def.speed * dt;
-        u.z += nz * u.def.speed * dt;
-        u.walkPhase += dt * 8.5;
+        u.x += nx * u.def.speed * stepDt;
+        u.z += nz * u.def.speed * stepDt;
+        u.walkPhase += stepDt * 8.5;
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
         this.castMageOrb(u, target, targetIsNest);
@@ -1007,9 +1271,9 @@ export class BattleEngine {
         return;
       }
       if (dist > effectiveRange * 0.88) {
-        u.x += nx * u.def.speed * dt;
-        u.z += nz * u.def.speed * dt;
-        u.walkPhase += dt * 10;
+        u.x += nx * u.def.speed * stepDt;
+        u.z += nz * u.def.speed * stepDt;
+        u.walkPhase += stepDt * 10;
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
         this.throwRomanSpear(u, target, targetIsNest);
@@ -1022,9 +1286,9 @@ export class BattleEngine {
     if (u.type === 'terminator') {
       const meleeDist = u.def.meleeRange + targetRadius * 0.85;
       if (dist > meleeDist * 0.95) {
-        u.x += nx * u.def.speed * dt;
-        u.z += nz * u.def.speed * dt;
-        u.walkPhase += dt * 8.5;
+        u.x += nx * u.def.speed * stepDt;
+        u.z += nz * u.def.speed * stepDt;
+        u.walkPhase += stepDt * 8.5;
       }
       if (dist <= meleeDist && u.attackTimer <= 0) {
         u.attackTimer = u.def.attackCooldown;
@@ -1044,13 +1308,13 @@ export class BattleEngine {
     // --- RANGED: MODERN SOLDIER ---
     if (u.type === 'soldier') {
       if (!targetIsNest && dist < u.def.kiteRange) {
-        u.x -= nx * u.def.speed * 0.78 * dt;
-        u.z -= nz * u.def.speed * 0.78 * dt;
-        u.walkPhase += dt * 9;
+        u.x -= nx * u.def.speed * 0.78 * stepDt;
+        u.z -= nz * u.def.speed * 0.78 * stepDt;
+        u.walkPhase += stepDt * 9;
       } else if (dist > effectiveRange * 0.92) {
-        u.x += nx * u.def.speed * dt;
-        u.z += nz * u.def.speed * dt;
-        u.walkPhase += dt * 10;
+        u.x += nx * u.def.speed * stepDt;
+        u.z += nz * u.def.speed * stepDt;
+        u.walkPhase += stepDt * 10;
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
         u.burstLeft = u.def.burstCount;
@@ -1066,13 +1330,13 @@ export class BattleEngine {
     // --- RANGED AoE: WWII FLAMETHROWER ---
     if (u.type === 'flamethrower') {
       if (!targetIsNest && dist < u.def.kiteRange) {
-        u.x -= nx * u.def.speed * 0.65 * dt;
-        u.z -= nz * u.def.speed * 0.65 * dt;
-        u.walkPhase += dt * 8;
+        u.x -= nx * u.def.speed * 0.65 * stepDt;
+        u.z -= nz * u.def.speed * 0.65 * stepDt;
+        u.walkPhase += stepDt * 8;
       } else if (dist > effectiveRange * 0.86) {
-        u.x += nx * u.def.speed * dt;
-        u.z += nz * u.def.speed * dt;
-        u.walkPhase += dt * 9.5;
+        u.x += nx * u.def.speed * stepDt;
+        u.z += nz * u.def.speed * stepDt;
+        u.walkPhase += stepDt * 9.5;
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
         this.fireFlamethrowerCone(u, nx, nz, enemyUnits, enemyNests);
@@ -1084,13 +1348,13 @@ export class BattleEngine {
     // --- RANGED ARMORED: TANK ---
     if (u.type === 'tank') {
       if (!targetIsNest && dist < u.def.minRange) {
-        u.x -= nx * u.def.speed * 0.55 * dt;
-        u.z -= nz * u.def.speed * 0.55 * dt;
-        u.walkPhase += dt * 5;
+        u.x -= nx * u.def.speed * 0.55 * stepDt;
+        u.z -= nz * u.def.speed * 0.55 * stepDt;
+        u.walkPhase += stepDt * 5;
       } else if (dist > effectiveRange * 0.88) {
-        u.x += nx * u.def.speed * dt;
-        u.z += nz * u.def.speed * dt;
-        u.walkPhase += dt * 6;
+        u.x += nx * u.def.speed * stepDt;
+        u.z += nz * u.def.speed * stepDt;
+        u.walkPhase += stepDt * 6;
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
         this.fireTankShell(u, target.x, target.z);
@@ -1099,11 +1363,10 @@ export class BattleEngine {
       return;
     }
 
-    // --- HYBRID GIANT: CYCLOPS (Boulder Toss at Range + Devastating Club Cleave up Close, zero dead-zone!) ---
+    // --- HYBRID GIANT: CYCLOPS ---
     if (u.type === 'cyclops') {
       const meleeDist = u.def.meleeRange + targetRadius * 0.9;
       if (dist <= meleeDist) {
-        // Never wait idle when enemies close in during a long boulder cooldown!
         if (u.attackTimer > 0.4 && u.throwAnim <= 0.1) {
           u.attackTimer = Math.min(u.attackTimer, 0.35);
         }
@@ -1114,15 +1377,13 @@ export class BattleEngine {
         return;
       }
 
-      // Advance steadily when outside melee range
       if (dist > effectiveRange * 0.85 || u.attackTimer > 0.35) {
-        u.x += nx * u.def.speed * dt;
-        u.z += nz * u.def.speed * dt;
-        u.walkPhase += dt * (u.def.speed * 2.1);
+        u.x += nx * u.def.speed * stepDt;
+        u.z += nz * u.def.speed * stepDt;
+        u.walkPhase += stepDt * (u.def.speed * 2.1);
       }
 
       if (dist <= effectiveRange && u.attackTimer <= 0) {
-        // Slight velocity lead prediction so boulders crush advancing squads!
         const leadX = targetIsNest ? target.x : target.x + (target.vx || 0) * 0.35;
         const leadZ = targetIsNest ? target.z : target.z + (target.vz || 0) * 0.35;
         this.throwCyclopsBoulder(u, leadX, leadZ);
@@ -1131,9 +1392,9 @@ export class BattleEngine {
       return;
     }
 
-    // --- MELEE UNITS (Ant, Cat, Rat, Ape, Roman, Unicorn, Zombie, T-Rex) ---
+    // --- MELEE UNITS (Ant, Cat, Rat, Ape, Bush Baby, Roman, Unicorn, Zombie, T-Rex) ---
     if (dist > effectiveRange) {
-      let moveSpeed = u.def.speed;
+      let moveSpeed = u.def.speed * terrainMult;
       if (u.type === 'unicorn') {
         u.chargeMomentum = Math.min(1, u.chargeMomentum + dt * 0.75);
         moveSpeed *= 1 + u.chargeMomentum * 0.34;
@@ -1317,6 +1578,14 @@ export class BattleEngine {
       }
     }
 
+    for (let i = this.terrain.length - 1; i >= 0; i--) {
+      const t = this.terrain[i];
+      if (!t.alive || (t.type !== 'wall' && t.type !== 'tree')) continue;
+      if (Math.hypot(t.x - ix, t.z - iz) <= radius + t.radius) {
+        this.damageTerrain(t, baseDmg * 1.25, true);
+      }
+    }
+
     this.recordDrama(ix, iz, `${TEAMS[attacker.team].label} Mage Arcane Blast!`, 2.7);
   }
 
@@ -1328,6 +1597,16 @@ export class BattleEngine {
     const sx = u.x + Math.sin(u.facing) * 0.88;
     const sz = u.z + Math.cos(u.facing) * 0.88;
     const sy = getTerrainHeight(u.x, u.z) + 1.02;
+
+    // Stone Walls block direct plasma fire!
+    const blockingWall = this.findWallBlockingShot(sx, sz, target.x, target.z);
+    if (blockingWall) {
+      const wy = getTerrainHeight(blockingWall.x, blockingWall.z) + 0.9;
+      this.effects.spawnPlasmaBeam(sx, sy, sz, blockingWall.x, wy, blockingWall.z);
+      this.damageTerrain(blockingWall, u.def.damage * 0.8, true);
+      return;
+    }
+
     const ty = getTerrainHeight(target.x, target.z) + (isNest ? 0.65 : target.def.height * 0.55);
 
     this.effects.spawnPlasmaBeam(sx, sy, sz, target.x, ty, target.z);
@@ -1383,6 +1662,19 @@ export class BattleEngine {
         if (dot >= minCos) {
           this.damageNest(n, u.def.damage * 1.4, u);
         }
+      }
+    }
+
+    // Flamethrower ignites trees in the fire cone!
+    for (let i = this.terrain.length - 1; i >= 0; i--) {
+      const t = this.terrain[i];
+      if (!t.alive || t.type !== 'tree') continue;
+      const ex = t.x - u.x;
+      const ez = t.z - u.z;
+      const d = Math.hypot(ex, ez) || 0.01;
+      if (d <= coneRange + t.radius) {
+        const dot = (ex / d) * nx + (ez / d) * nz;
+        if (dot >= minCos) this.damageTerrain(t, u.def.damage * 1.5, true);
       }
     }
   }
@@ -1460,6 +1752,14 @@ export class BattleEngine {
       if (!n.alive || n.team !== enemyTeam) continue;
       if (Math.hypot(n.x - ix, n.z - iz) <= radius + n.radius) {
         this.damageNest(n, baseDmg * 1.25, attacker);
+      }
+    }
+
+    for (let i = this.terrain.length - 1; i >= 0; i--) {
+      const t = this.terrain[i];
+      if (!t.alive || (t.type !== 'wall' && t.type !== 'tree')) continue;
+      if (Math.hypot(t.x - ix, t.z - iz) <= radius + t.radius) {
+        this.damageTerrain(t, baseDmg * 1.6, !isRock);
       }
     }
 
@@ -1710,6 +2010,16 @@ export class BattleEngine {
     const sx = u.x + Math.sin(u.facing) * 0.62;
     const sz = u.z + Math.cos(u.facing) * 0.62;
     const sy = getTerrainHeight(u.x, u.z) + 0.9;
+
+    // Stone Walls provide hard cover against direct AR-15 gunfire!
+    const blockingWall = this.findWallBlockingShot(sx, sz, target.x, target.z);
+    if (blockingWall) {
+      const wy = getTerrainHeight(blockingWall.x, blockingWall.z) + 0.85;
+      this.effects.spawnTracer(sx, sy, sz, blockingWall.x, wy, blockingWall.z);
+      this.damageTerrain(blockingWall, u.def.damage * 0.35, false);
+      return;
+    }
+
     const ty = getTerrainHeight(target.x, target.z) + (isNest ? 0.65 : target.def.height * 0.55);
 
     this.effects.spawnTracer(

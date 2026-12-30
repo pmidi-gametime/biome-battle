@@ -1,6 +1,7 @@
 import * as THREE from '../../vendor/three.module.min.js';
-import { ACTIVE_UNIT_ORDER } from '../config/units.js';
+import { ACTIVE_UNIT_ORDER, TERRAIN_ORDER } from '../config/units.js';
 import { createUnitModel } from './models.js';
+import { createTerrainPropModel } from './terrainProps.js';
 
 /**
  * Renders crisp transparent 3D portrait thumbnails of every actual toy-box unit model
@@ -87,6 +88,31 @@ export function generateUnitThumbnails(size = 128) {
       renderer.clear();
       renderer.render(scene, camera);
       thumbs[id] = renderer.domElement.toDataURL('image/png');
+
+      scene.remove(root);
+    }
+
+    // Also render crisp 3D portraits for the 4 battlefield terrain modifier brushes!
+    for (const tid of TERRAIN_ORDER) {
+      const { root } = createTerrainPropModel(tid, 0, 0, tid === 'wall' ? 0.55 : 0.35, true);
+      scene.add(root);
+      root.updateMatrixWorld(true);
+
+      box.setFromObject(root);
+      box.getCenter(center);
+      box.getSize(dims);
+
+      const maxDim = Math.max(dims.x, dims.y, dims.z, 0.5);
+      const fovRad = THREE.MathUtils.degToRad(camera.fov);
+      const dist = (maxDim * 0.62) / Math.tan(fovRad / 2);
+
+      const elev = tid === 'lake' || tid === 'mud' ? 0.92 : 0.38;
+      camera.position.set(center.x, center.y + maxDim * elev, center.z + dist * 1.15);
+      camera.lookAt(center.x, center.y, center.z);
+
+      renderer.clear();
+      renderer.render(scene, camera);
+      thumbs[`terrain_${tid}`] = renderer.domElement.toDataURL('image/png');
 
       scene.remove(root);
     }

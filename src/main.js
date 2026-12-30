@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.min.js';
-import { ARENA, TEAMS, UNIT_DEFS } from './config/units.js';
+import { ARENA, TEAMS, TERRAIN_DEFS, UNIT_DEFS } from './config/units.js';
 import { createPlainsDiorama } from './scene/diorama.js';
 import { generateUnitThumbnails } from './scene/thumbnails.js';
 import { EffectsManager, SoundSynth } from './sim/effects.js';
@@ -130,7 +130,11 @@ ui = new UIController({
   onUndo: () => {
     const stroke = undoStack.pop();
     if (!stroke) return;
-    for (const id of stroke.ids) engine.removeUnitById(id);
+    if (stroke.kind === 'terrain') {
+      for (const id of stroke.ids) engine.removeTerrainById(id);
+    } else {
+      for (const id of stroke.ids) engine.removeUnitById(id);
+    }
     ui.updateCounts(engine.getTeamCounts());
   },
   onClearAll: () => {
@@ -173,6 +177,10 @@ function getCurrentBrushRadius() {
   if (ui.tool === 'erase') {
     return 2.8;
   }
+  if (ui.selectedKind === 'terrain') {
+    const tdef = TERRAIN_DEFS[ui.selectedTerrain];
+    return tdef ? tdef.brushRadius : 2.0;
+  }
   const def = UNIT_DEFS[ui.selectedUnit];
   return Math.max(def.radius + 0.35, def.brushSpread[1] + 0.4);
 }
@@ -187,14 +195,40 @@ function applyBrushAt(point, isInitialClick) {
   if (ui.tool === 'erase') {
     const r = getCurrentBrushRadius();
     const x = THREE.MathUtils.clamp(point.x, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
-    const removed = engine.eraseNear(null, x, z, r);
-    if (removed > 0) {
+    const removedUnits = engine.eraseNear(null, x, z, r);
+    const removedTerrain = engine.eraseTerrainNear(x, z, r);
+    if (removedUnits > 0 || removedTerrain > 0) {
       ui.updateCounts(engine.getTeamCounts());
     }
     return;
   }
 
-  // Automatically assign Team A (left) or Team B (right) based on pointer side!
+  // Terrain modifier brush (Wall, Lake, Mud, Trees — paintable anywhere across the battlefield!)
+  if (ui.selectedKind === 'terrain') {
+    const tdef = TERRAIN_DEFS[ui.selectedTerrain];
+    if (!tdef) return;
+    const x = THREE.MathUtils.clamp(point.x, -ARENA.HALF_W + 1.8, ARENA.HALF_W - 1.8);
+    let rotY = ui.selectedTerrain === 'wall' ? Math.PI / 2 : Math.random() * Math.PI * 2;
+    if (!isInitialClick && lastStrokePos) {
+      const dx = x - lastStrokePos.x;
+      const dz = z - lastStrokePos.z;
+      const d = Math.hypot(dx, dz);
+      if (d < tdef.brushSpacing) return;
+      if (ui.selectedTerrain === 'wall') {
+        rotY = Math.atan2(dx, dz) + Math.PI / 2;
+      }
+    }
+    lastStrokePos = { x, z };
+    const feat = engine.spawnTerrain(ui.selectedTerrain, x, z, rotY);
+    if (feat) {
+      currentStrokeIds.push(feat.id);
+      effects.spawnRingPulse(x, z, tdef.cursorColor, tdef.brushRadius * 0.75);
+      sound.playPaint(ui.selectedTerrain === 'wall' ? 0.65 : ui.selectedTerrain === 'lake' ? 1.15 : 0.9);
+    }
+    return;
+  }
+
+  // Unit brush: automatically assign Team A (left) or Team B (right) based on pointer side!
   const team = getTeamForX(point.x);
   const x = THREE.MathUtils.clamp(point.x, team.minX, team.maxX);
 
@@ -288,9 +322,10 @@ canvas.addEventListener('pointermove', (e) => {
     return;
   }
 
+  const isTerrain = ui.tool !== 'erase' && ui.selectedKind === 'terrain';
   const team = getTeamForX(pt.x);
-  const cx = ui.tool === 'erase'
-    ? THREE.MathUtils.clamp(pt.x, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2)
+  const cx = ui.tool === 'erase' || isTerrain
+    ? THREE.MathUtils.clamp(pt.x, -ARENA.HALF_W + 1.8, ARENA.HALF_W - 1.8)
     : THREE.MathUtils.clamp(pt.x, team.minX, team.maxX);
   const cz = THREE.MathUtils.clamp(
     pt.z,
@@ -298,12 +333,19 @@ canvas.addEventListener('pointermove', (e) => {
     ARENA.HALF_D - ARENA.EDGE_MARGIN
   );
 
+  const cursorColor =
+    ui.tool === 'erase'
+      ? 0xffb830
+      : isTerrain
+      ? (TERRAIN_DEFS[ui.selectedTerrain]?.cursorColor || 0x4ca64c)
+      : team.colorInt;
+
   diorama.updateBrushCursor(
     true,
     cx,
     cz,
     getCurrentBrushRadius(),
-    ui.tool === 'erase' ? 0xffb830 : team.colorInt
+    cursorColor
   );
 
   if (isDrawing) {
@@ -334,7 +376,7 @@ function finishStroke() {
   isDrawing = false;
   lastStrokePos = null;
   if (currentStrokeIds.length > 0) {
-    undoStack.push({ ids: currentStrokeIds });
+    undoStack.push({ kind: ui.selectedKind, ids: currentStrokeIds });
     if (undoStack.length > 40) undoStack.shift();
   }
   currentStrokeIds = [];

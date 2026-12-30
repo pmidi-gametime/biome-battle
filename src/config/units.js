@@ -567,6 +567,57 @@ export const ACTIVE_UNIT_ORDER = [
   'trex', 'unicorn', 'zombie', 'cyclops', 'elf_archer', 'mage',
 ];
 
+export const TERRAIN_DEFS = {
+  wall: {
+    id: 'wall',
+    name: 'Stone Wall',
+    category: 'terrain',
+    role: 'Obstacle • Cover',
+    radius: 1.35,
+    hp: 260,
+    brushSpacing: 2.15,
+    brushRadius: 1.5,
+    cursorColor: 0x8b95a5,
+    shortDesc: 'Blocks infantry & direct gunfire; Tanks, Cyclopses & Mages can blast through!',
+  },
+  lake: {
+    id: 'lake',
+    name: 'Lake',
+    category: 'terrain',
+    role: 'Water • Slows & Cools',
+    radius: 3.1,
+    brushSpacing: 2.1,
+    brushRadius: 3.1,
+    cursorColor: 0x38bdf8,
+    shortDesc: 'Deep wading water that slows movement to 35% & immediately puts out fire!',
+  },
+  mud: {
+    id: 'mud',
+    name: 'Mud Bog',
+    category: 'terrain',
+    role: 'Mire • Sticky Slow',
+    radius: 2.75,
+    brushSpacing: 2.0,
+    brushRadius: 2.75,
+    cursorColor: 0x8a5a32,
+    shortDesc: 'Sticky mud mire that bogs down troops & breaks Unicorn cavalry charges!',
+  },
+  tree: {
+    id: 'tree',
+    name: 'Trees',
+    category: 'terrain',
+    role: 'Forest • Flammable',
+    radius: 0.95,
+    hp: 95,
+    brushSpacing: 2.9,
+    brushRadius: 1.8,
+    cursorColor: 0x4ca64c,
+    shortDesc: 'Weave through wooded cover—can catch fire from Flamethrowers, Tanks & Mages!',
+  },
+};
+
+export const TERRAIN_ORDER = ['wall', 'lake', 'mud', 'tree'];
+
 export const UPCOMING_UNITS = [];
 
 export const MATCHUP_PRESETS = [
