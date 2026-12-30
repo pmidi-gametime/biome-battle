@@ -72,8 +72,7 @@ function loadPreset(preset) {
   sound.playPaint(1.2);
 }
 
-function randomizeTerrain() {
-  sound.unlock();
+function applyRandomTerrain({ silent = false, recordUndo = true, showHint = true } = {}) {
   engine.clearTerrainOnly();
   const { name, items } = generateRandomTerrainLayout();
   const spawnedIds = [];
@@ -83,11 +82,20 @@ function randomizeTerrain() {
   }
   // Keep any already-placed units safe on dry ground outside newly generated Lakes/Walls/Forts/Outposts
   engine.nudgeUnitsOutOfBlockedTerrain();
-  if (spawnedIds.length > 0) {
+  if (recordUndo && spawnedIds.length > 0) {
     undoStack.push({ kind: 'terrain', ids: spawnedIds });
   }
-  ui.flashSetupHint(`🎲 Random Battlefield: <strong>${name}</strong>`);
-  sound.playPaint(1.05);
+  if (showHint) {
+    ui.flashSetupHint(`🎲 Battlefield: <strong>${name}</strong>`);
+  }
+  if (!silent) {
+    sound.playPaint(1.05);
+  }
+}
+
+function randomizeTerrain() {
+  sound.unlock();
+  applyRandomTerrain({ silent: false, recordUndo: true, showHint: true });
 }
 
 function restageSetup() {
@@ -152,6 +160,7 @@ function newBattle() {
   director.resetPlanCamera();
   ui.setTool('paint');
   setPhase('plan');
+  applyRandomTerrain({ silent: true, recordUndo: false, showHint: true });
 }
 
 const unitThumbnails = generateUnitThumbnails(200);
@@ -481,8 +490,9 @@ window.addEventListener('resize', () => {
   if (phase === 'plan') director.resetPlanCamera();
 });
 
-// --- BOOT WITH A CLEAN EMPTY OPEN PLAINS FIELD ---
+// --- BOOT WITH A FRESH RANDOMIZED BATTLEFIELD TERRAIN ---
 setPhase('plan');
+applyRandomTerrain({ silent: true, recordUndo: false, showHint: true });
 
 // --- MAIN ANIMATION LOOP ---
 let lastTime = performance.now();

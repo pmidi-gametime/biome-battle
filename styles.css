@@ -595,14 +595,18 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  min-width: 214px;
+  min-width: 192px;
   height: 54px;
-  padding: 0 22px;
-  font-size: 16px;
+  padding: 0 20px;
+  font-size: 15.5px;
   font-weight: 900;
-  letter-spacing: 0.45px;
+  letter-spacing: 0.4px;
   border-radius: 999px;
   white-space: nowrap;
+}
+
+.setup-clear {
+  min-width: 126px;
 }
 
 .floating-start {
@@ -619,6 +623,18 @@ html, body {
 
 .primary-cta.setup-secondary:hover {
   background: linear-gradient(180deg, #ffffff, #faf6ec);
+  filter: none;
+}
+
+.primary-cta.setup-clear {
+  color: #b4232f;
+  background: linear-gradient(180deg, #ffffff, #fff1f2);
+  border: 1.5px solid rgba(240, 74, 88, 0.28);
+  box-shadow: 0 5px 0 rgba(197, 42, 56, 0.22), 0 10px 22px rgba(240, 74, 88, 0.14);
+}
+
+.primary-cta.setup-clear:hover {
+  background: linear-gradient(180deg, #fff5f5, #ffe4e6);
   filter: none;
 }
 
@@ -938,15 +954,34 @@ html, body {
   gap: 12px;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1320px) {
   .setup-action-btn {
-    min-width: 158px;
-    height: 46px;
-    padding: 0 12px;
-    font-size: 12.5px;
+    min-width: 148px;
+    height: 48px;
+    padding: 0 14px;
+    font-size: 13.5px;
+  }
+  .setup-clear {
+    min-width: 102px;
   }
   .floating-cta-row {
     gap: 8px;
+  }
+}
+
+@media (max-width: 1120px) {
+  .setup-action-btn {
+    min-width: 112px;
+    height: 44px;
+    padding: 0 10px;
+    font-size: 12px;
+    gap: 5px;
+  }
+  .setup-clear {
+    min-width: 82px;
+  }
+  .floating-cta-row {
+    gap: 6px;
   }
 }
 
