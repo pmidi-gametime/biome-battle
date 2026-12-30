@@ -357,10 +357,11 @@ export class BattleEngine {
       infectedByTeam: null,
       infectedTimer: 0,
       infectBubbleTimer: 0,
-      // Flamethrower burn DoT
+      // Flamethrower burn DoT & volatile fuel tank flag
       burnTimer: 0,
       burnTeam: null,
       burnTickTimer: 0,
+      fuelExploded: false,
       // Ant burrowing & foraging
       burrowState: 'emerged',
       homeNestId: null,
@@ -1514,8 +1515,8 @@ export class BattleEngine {
           -2.4,
           false
         );
-        // ~4.5 DPS lingering burn (~1.6 per 0.35s tick), bypasses shields & tank armor!
-        this.damageUnit(u, 1.6, null, 0, 0, 0, { isFire: true });
+        // ~9.0 DPS intense lingering burn (~3.15 per 0.35s tick), bypasses shields & tank armor!
+        this.damageUnit(u, 3.15, null, 0, 0, 0, { isFire: true });
         if (!u.alive) return;
       }
     } else if (u.model?.parts.fireAura && u.model.parts.fireAura.visible) {
@@ -2538,7 +2539,7 @@ export class BattleEngine {
     this.effects.spawnFlameJet(sx, sy, sz, nx, nz);
 
     const coneRange = u.def.attackRange * rangeMult + 0.5;
-    const minCos = Math.cos(0.48); // ~55° full cone
+    const minCos = Math.cos(0.54); // ~62° wide sweeping flame cone
 
     for (const e of enemyUnits) {
       if (e.garrisonOutpostId) continue;
@@ -2547,13 +2548,13 @@ export class BattleEngine {
       const d = Math.hypot(ex, ez) || 0.01;
       if (d > coneRange + e.def.radius) continue;
       const dot = (ex / d) * nx + (ez / d) * nz;
-      if (dot >= minCos || d < 1.6) {
+      if (dot >= minCos || d < 1.8) {
         if (!u.garrisonOutpostId && this.nav.hasWalls && this.findWallBlockingShot(u.x, u.z, e.x, e.z)) continue;
         const mult = u.def.multipliers[e.type] || 1;
         this.damageUnit(e, u.def.damage * mult, u, ex / d, ez / d, u.def.knockback, { isFire: true });
         if (e.alive) {
-          // Catch enemies on fire (including Tanks!) for lingering burn damage
-          e.burnTimer = 3.6;
+          // Catch enemies on fire (including Tanks!) for intense lingering burn damage
+          e.burnTimer = 4.2;
           e.burnTeam = u.team;
         }
       }
@@ -3221,9 +3222,114 @@ export class BattleEngine {
       this.effects.spawnHitPuff(target.x, ty + target.def.height * 0.5, target.z, 0xfff2dc, 3);
     }
 
+    // Volatile WWII Flamethrower Fuel Tank Rupture! Taking hits has a chance to pop the tank and blast nearby friends & foes!
+    if (
+      target.type === 'flamethrower' &&
+      target.hp > 0 &&
+      !target.fuelExploded &&
+      attacker &&
+      dmg >= 2.2
+    ) {
+      const isPiercingOrBlast =
+        opts.isExplosive ||
+        opts.isFire ||
+        attacker.type === 'soldier' ||
+        attacker.type === 'elf_archer' ||
+        attacker.type === 'roman_spearman' ||
+        attacker.type === 'terminator' ||
+        attacker.type === 'mage' ||
+        attacker.type === 'tank' ||
+        attacker.type === 'flamethrower';
+      let ruptureChance = isPiercingOrBlast ? 0.16 : dmg >= 14 ? 0.14 : 0.045;
+      if (target.hp < target.maxHp * 0.55) ruptureChance += 0.09;
+      if (Math.random() < ruptureChance) {
+        target.fuelExploded = true;
+        target.hp = 0;
+        this.detonateFuelTank(target, attacker, 3.6, 36);
+        this.killUnit(target, attacker, dirX, dirZ);
+        return;
+      }
+    }
+
     if (target.hp <= 0) {
       this.killUnit(target, attacker, dirX, dirZ);
     }
+  }
+
+  /**
+   * Volatile Flamethrower napalm fuel-tank blast: injures & ignites ALL nearby troops (both enemies AND nearby allies!),
+   * creating high-risk / high-reward counterplay and chain-reaction explosions if tightly clustered!
+   */
+  detonateFuelTank(u, attacker, radius = 3.2, baseDmg = 30) {
+    this.effects.spawnExplosion(u.x, u.z, radius, false);
+    this.cameraShake = Math.min(1, this.cameraShake + 0.42);
+
+    // Extra fiery napalm sparks!
+    const fy = getTerrainHeight(u.x, u.z) + 0.8;
+    for (let k = 0; k < 10; k++) {
+      const ang = (k / 10) * Math.PI * 2 + Math.random() * 0.4;
+      const spd = 2.5 + Math.random() * 4.5;
+      this.effects.spawnParticle(
+        u.x,
+        fy,
+        u.z,
+        Math.cos(ang) * spd,
+        2.6 + Math.random() * 2.8,
+        Math.sin(ang) * spd,
+        k % 2 === 0 ? 0xff6b1a : 0xffe066,
+        0.18,
+        0.55,
+        10,
+        false
+      );
+    }
+
+    // Snapshot nearby units so chain explosions never mutate the iteration unexpectedly
+    const victims = [];
+    for (let i = 0; i < this.units.length; i++) {
+      const other = this.units[i];
+      if (!other.alive || other.id === u.id || other.burrowState === 'digging' || other.garrisonOutpostId) continue;
+      const dx = other.x - u.x;
+      const dz = other.z - u.z;
+      const d = Math.hypot(dx, dz);
+      if (d <= radius + other.def.radius) {
+        victims.push({ other, dx, dz, d });
+      }
+    }
+
+    for (const { other, dx, dz, d } of victims) {
+      if (!other.alive) continue;
+      const falloff = 1 - Math.max(0, d / (radius + other.def.radius)) * 0.52;
+      const nx = d > 0.01 ? dx / d : 0;
+      const nz = d > 0.01 ? dz / d : 1;
+      // Friendly troops take 80% of fuel blast damage (still very dangerous if clumped!), enemies take 100%!
+      const teamScale = other.team === u.team ? 0.8 : 1.0;
+      this.damageUnit(other, baseDmg * falloff * teamScale, attacker || u, nx, nz, 7.5 * falloff, {
+        isFire: true,
+        isExplosive: true,
+      });
+      if (other.alive) {
+        other.burnTimer = Math.max(other.burnTimer, 3.0);
+        other.burnTeam = (attacker || u).team;
+      }
+    }
+
+    for (const n of this.nests) {
+      if (!n.alive) continue;
+      if (Math.hypot(n.x - u.x, n.z - u.z) <= radius + n.radius) {
+        this.damageNest(n, baseDmg * 1.1, attacker || u);
+      }
+    }
+
+    for (let i = this.terrain.length - 1; i >= 0; i--) {
+      const t = this.terrain[i];
+      if (!t.alive || (t.type !== 'wall' && t.type !== 'tree' && t.type !== 'outpost')) continue;
+      if (Math.hypot(t.x - u.x, t.z - u.z) <= radius + t.radius) {
+        this.damageTerrain(t, baseDmg * 1.1, true);
+      }
+    }
+
+    this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} Fuel Tank Rupture!`, 3.1);
   }
 
   killUnit(u, attacker, dirX, dirZ) {
@@ -3254,9 +3360,10 @@ export class BattleEngine {
       this.recordDrama(u.x, u.z, 'Murderbot Terminated!', 3.1);
     }
 
-    // WWII Flamethrower volatile fuel tank explodes on death!
-    if (u.type === 'flamethrower') {
-      this.detonateSplash(u, u.x, u.z, 2.4, 18, false);
+    // WWII Flamethrower volatile fuel tank explodes on death (if not already ruptured by an incoming hit)!
+    if (u.type === 'flamethrower' && !u.fuelExploded) {
+      u.fuelExploded = true;
+      this.detonateFuelTank(u, attacker, 3.0, 28);
     }
 
     // Tank blows up in a massive ammo-rack explosion, damaging & launching nearby units!
