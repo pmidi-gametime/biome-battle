@@ -136,7 +136,7 @@
         <div class="palette-panel terrain-panel">
           <div class="panel-header">
             <span class="panel-title">🗺️ Terrain</span>
-            <span class="panel-count">6</span>
+            <button id="btn-random-terrain" class="panel-action-btn" title="Generate a fun randomized tactical terrain layout">🎲 Random</button>
           </div>
           <div id="palette-terrain" class="panel-grid"></div>
         </div>
@@ -165,6 +165,7 @@
 
       <div class="bar-actions">
         <button id="btn-rematch" class="bar-action-btn">↺ Replay</button>
+        <button id="btn-edit-setup" class="bar-action-btn">✏️ Edit Setup</button>
         <button id="btn-new-battle" class="bar-action-btn primary">✨ New Battle</button>
       </div>
     </section>
@@ -175,6 +176,7 @@
         <div id="victory-badge" class="victory-badge blue">🏆 TEAM A VICTORY!</div>
         <div class="victory-actions">
           <button id="btn-victory-new" class="primary-cta red">✨ New Battle</button>
+          <button id="btn-victory-edit" class="primary-cta blue">✏️ Edit Setup</button>
           <button id="btn-victory-rematch" class="pill-btn large">↺ Watch Replay</button>
         </div>
       </div>

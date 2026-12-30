@@ -77,6 +77,7 @@ export class TerrainNavigator {
     this.walls = [];
     this.forts = [];
     this.outposts = [];
+    this.solidMask = new Uint8Array(TOTAL);
 
     this.baseCost.fill(1.0);
     this.breachCost.fill(1.0);
@@ -120,6 +121,7 @@ export class TerrainNavigator {
   rebuildTerrain(terrainList) {
     this.terrainDirty = false;
     this.wallMask.fill(0);
+    this.solidMask.fill(0);
     this.treeMask.fill(0);
     this.lakeMask.fill(0);
     this.mudMask.fill(0);
@@ -175,9 +177,10 @@ export class TerrainNavigator {
             // Solid wall block footprint (sealed cleanly against diagonal leaks)
             if (d <= t.radius + 0.32) {
               this.wallMask[idx] = 1;
+              this.solidMask[idx] = 1;
               this.baseCost[idx] = INF;
               if (this.breachCost[idx] < 16.0) this.breachCost[idx] = 16.0;
-            } else if (d <= t.radius + 1.25 && this.wallMask[idx] === 0) {
+            } else if (d <= t.radius + 1.25 && this.solidMask[idx] === 0) {
               // Mild wall-corner clearance bias so troops round corners smoothly
               if (this.baseCost[idx] < 1.35) this.baseCost[idx] = 1.35;
               if (this.breachCost[idx] < 1.35) this.breachCost[idx] = 1.35;
@@ -185,29 +188,33 @@ export class TerrainNavigator {
           } else if (t.type === 'fort' || t.type === 'outpost') {
             if (d <= t.radius - 0.1) {
               this.wallMask[idx] = 1;
+              this.solidMask[idx] = 1;
               this.baseCost[idx] = INF;
               if (this.breachCost[idx] < 12.0) this.breachCost[idx] = 12.0;
             }
           } else if (t.type === 'tree') {
             if (d <= t.radius + 0.22) {
               this.treeMask[idx] = 1;
-              if (this.wallMask[idx] === 0) {
+              if (this.solidMask[idx] === 0) {
                 if (this.baseCost[idx] < 4.2) this.baseCost[idx] = 4.2;
                 if (this.breachCost[idx] < 4.2) this.breachCost[idx] = 4.2;
               }
             }
           } else if (t.type === 'lake') {
-            if (d <= t.radius - 0.1) {
+            // Water is a HARD impassable boundary (neither normal nor breach pathing can cross water!)
+            if (d <= t.radius + 0.18) {
               this.lakeMask[idx] = 1;
-              if (this.wallMask[idx] === 0) {
-                if (this.baseCost[idx] < 3.45) this.baseCost[idx] = 3.45;
-                if (this.breachCost[idx] < 3.45) this.breachCost[idx] = 3.45;
-              }
+              this.solidMask[idx] = 1;
+              this.baseCost[idx] = INF;
+              this.breachCost[idx] = INF;
+            } else if (d <= t.radius + 1.05 && this.solidMask[idx] === 0) {
+              if (this.baseCost[idx] < 1.28) this.baseCost[idx] = 1.28;
+              if (this.breachCost[idx] < 1.28) this.breachCost[idx] = 1.28;
             }
           } else if (t.type === 'mud') {
             if (d <= t.radius - 0.1) {
               this.mudMask[idx] = 1;
-              if (this.wallMask[idx] === 0) {
+              if (this.solidMask[idx] === 0) {
                 if (this.baseCost[idx] < 2.75) this.baseCost[idx] = 2.75;
                 if (this.breachCost[idx] < 2.75) this.breachCost[idx] = 2.75;
               }
@@ -215,38 +222,46 @@ export class TerrainNavigator {
           }
         }
       }
-      // If a Stone Wall is painted right up to the perimeter fence, seal the narrow border margin behind it
+      // If a Stone Wall or Lake is painted right up to the perimeter fence, seal the narrow border margin behind it
       // so units cannot squeeze behind the outer fence strip
-      if (t.type === 'wall') {
+      if (t.type === 'wall' || t.type === 'lake') {
         const wc = this.worldToCol(t.x);
         const wr = this.worldToRow(t.z);
+        const isLake = t.type === 'lake';
+        const edgeThresh = isLake ? 4.4 : 3.4;
         const sealCell = (sc, sr) => {
           if (sc < 0 || sc >= COLS || sr < 0 || sr >= ROWS) return;
           const sIdx = sr * COLS + sc;
-          this.wallMask[sIdx] = 1;
+          this.solidMask[sIdx] = 1;
           this.baseCost[sIdx] = INF;
-          if (this.breachCost[sIdx] < 16.0) this.breachCost[sIdx] = 16.0;
+          if (isLake) {
+            this.lakeMask[sIdx] = 1;
+            this.breachCost[sIdx] = INF;
+          } else {
+            this.wallMask[sIdx] = 1;
+            if (this.breachCost[sIdx] < 16.0) this.breachCost[sIdx] = 16.0;
+          }
         };
-        if (t.z <= -ARENA.HALF_D + 3.4) {
+        if (t.z <= -ARENA.HALF_D + edgeThresh) {
           for (let sr = 0; sr <= wr; sr++) {
             sealCell(wc, sr);
             sealCell(wc - 1, sr);
             sealCell(wc + 1, sr);
           }
-        } else if (t.z >= ARENA.HALF_D - 3.4) {
+        } else if (t.z >= ARENA.HALF_D - edgeThresh) {
           for (let sr = wr; sr < ROWS; sr++) {
             sealCell(wc, sr);
             sealCell(wc - 1, sr);
             sealCell(wc + 1, sr);
           }
         }
-        if (t.x <= -ARENA.HALF_W + 3.4) {
+        if (t.x <= -ARENA.HALF_W + edgeThresh) {
           for (let sc = 0; sc <= wc; sc++) {
             sealCell(sc, wr);
             sealCell(sc, wr - 1);
             sealCell(sc, wr + 1);
           }
-        } else if (t.x >= ARENA.HALF_W - 3.4) {
+        } else if (t.x >= ARENA.HALF_W - edgeThresh) {
           for (let sc = wc; sc < COLS; sc++) {
             sealCell(sc, wr);
             sealCell(sc, wr - 1);
@@ -334,14 +349,14 @@ export class TerrainNavigator {
       const c = this.worldToCol(x);
       const r = this.worldToRow(z);
       let idx = r * COLS + c;
-      // If a unit got slightly nudged onto a wall cell, seed the nearest open neighbor too
-      if (!allowWalls && this.wallMask[idx]) {
+      // If a unit got slightly nudged onto a solid cell, seed the nearest open neighbor too
+      if (this.lakeMask[idx] || (!allowWalls && this.wallMask[idx])) {
         for (let k = 0; k < 8; k++) {
           const nc = c + D_COL[k];
           const nr = r + D_ROW[k];
           if (nc >= 0 && nc < COLS && nr >= 0 && nr < ROWS) {
             const nIdx = nr * COLS + nc;
-            if (!this.wallMask[nIdx] && baseD + 0.5 < distOut[nIdx]) {
+            if (!this.lakeMask[nIdx] && (allowWalls || !this.wallMask[nIdx]) && baseD + 0.5 < distOut[nIdx]) {
               distOut[nIdx] = baseD + 0.5;
               push(nIdx, baseD + 0.5);
             }
@@ -402,9 +417,11 @@ export class TerrainNavigator {
         const stepCost = costMap[nIdx];
         if (stepCost >= INF * 0.5) continue;
 
-        // Prevent diagonal corner-cutting through solid stone wall corners
-        if (k >= 4 && !allowWalls) {
-          if (wallMask[r * COLS + nc] || wallMask[nr * COLS + c]) continue;
+        // Prevent diagonal corner-cutting through solid wall or lake corners
+        if (k >= 4) {
+          const block1 = this.lakeMask[r * COLS + nc] || (!allowWalls && wallMask[r * COLS + nc]);
+          const block2 = this.lakeMask[nr * COLS + c] || (!allowWalls && wallMask[nr * COLS + c]);
+          if (block1 || block2) continue;
         }
 
         const nextD = curD + D_LEN[k] * stepCost;
@@ -439,8 +456,12 @@ export class TerrainNavigator {
           const nr = r + D_ROW[k];
           if (nc < 0 || nc >= COLS || nr < 0 || nr >= ROWS) continue;
           const nIdx = nr * COLS + nc;
-          if (!allowWalls && wallMask[nIdx]) continue;
-          if (k >= 4 && !allowWalls && (wallMask[r * COLS + nc] || wallMask[nr * COLS + c])) continue;
+          if (this.lakeMask[nIdx] || (!allowWalls && wallMask[nIdx])) continue;
+          if (k >= 4) {
+            const b1 = this.lakeMask[r * COLS + nc] || (!allowWalls && wallMask[r * COLS + nc]);
+            const b2 = this.lakeMask[nr * COLS + c] || (!allowWalls && wallMask[nr * COLS + c]);
+            if (b1 || b2) continue;
+          }
 
           const dn = distMap[nIdx];
           if (dn < d0) {
@@ -477,13 +498,13 @@ export class TerrainNavigator {
    * Returns true if enemies are reachable from (x, z) without breaking any Stone Walls.
    */
   isReachable(teamKey, x, z) {
-    if (!this.hasWalls) return true;
+    if (!this.hasWalls && !this.hasLakes) return true;
     const field = this.fields[teamKey];
     const c = this.worldToCol(x);
     const r = this.worldToRow(z);
     const idx = r * COLS + c;
     if (field.dist[idx] < INF * 0.5) return true;
-    // Check immediate 4 neighbors in case unit is right against a wall edge
+    // Check immediate 4 neighbors in case unit is right against a wall/shore edge
     for (let k = 0; k < 4; k++) {
       const nc = c + D_COL[k];
       const nr = r + D_ROW[k];
@@ -492,6 +513,17 @@ export class TerrainNavigator {
       }
     }
     return false;
+  }
+
+  /**
+   * Returns true if enemies are reachable via breaching a Stone Wall (false if sealed strictly by impassable water).
+   */
+  canBreachReach(teamKey, x, z) {
+    if (!this.hasWalls) return false;
+    const field = this.fields[teamKey];
+    if (!field.hasBreach) return false;
+    const idx = this.worldToRow(z) * COLS + this.worldToCol(x);
+    return field.breachDist[idx] < INF * 0.5;
   }
 
   /**
@@ -521,6 +553,7 @@ export class TerrainNavigator {
     const sampleCell = (c, r, w) => {
       if (w <= 0) return;
       const idx = r * COLS + c;
+      if (this.lakeMask[idx]) return;
       if (!useBreach && this.wallMask[idx]) return;
       if (distMap[idx] >= INF * 0.5) return;
       const vx = dirX[idx];
@@ -561,8 +594,8 @@ export class TerrainNavigator {
       const px = x1 + dx * t;
       const pz = z1 + dz * t;
       const idx = this.worldToRow(pz) * COLS + this.worldToCol(px);
-      if (this.wallMask[idx]) return false;
-      if (avoidHazards && (this.lakeMask[idx] || this.mudMask[idx] || this.treeMask[idx])) {
+      if (this.wallMask[idx] || this.lakeMask[idx]) return false;
+      if (avoidHazards && (this.mudMask[idx] || this.treeMask[idx])) {
         return false;
       }
     }
@@ -591,9 +624,8 @@ export class TerrainNavigator {
     if (!this.hasTerrain) return penalty;
 
     const idx = this.worldToRow(z) * COLS + this.worldToCol(x);
-    if (this.wallMask[idx]) penalty += 30;
+    if (this.wallMask[idx] || this.lakeMask[idx]) penalty += 36;
     else if (this.treeMask[idx]) penalty += 7.5;
-    if (this.lakeMask[idx]) penalty += 6.0;
     if (this.mudMask[idx]) penalty += 4.5;
     return penalty;
   }

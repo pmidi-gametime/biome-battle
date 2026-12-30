@@ -1,5 +1,6 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { ARENA, TEAMS, TERRAIN_DEFS, UNIT_DEFS } from './config/units.js';
+import { generateRandomTerrainLayout } from './config/terrainGenerator.js';
 import { createPlainsDiorama } from './scene/diorama.js';
 import { generateUnitThumbnails } from './scene/thumbnails.js';
 import { EffectsManager, SoundSynth } from './sim/effects.js';
@@ -52,6 +53,12 @@ function loadPreset(preset) {
   engine.clearAll();
   undoStack.length = 0;
 
+  if (Array.isArray(preset.terrain)) {
+    for (const item of preset.terrain) {
+      engine.spawnTerrain(item.type, item.x, item.z, item.rotationY ?? 0);
+    }
+  }
+
   for (const group of preset.teamA) {
     spawnCluster('A', group.type, group.x, group.z, group.count, group.spread);
   }
@@ -59,9 +66,38 @@ function loadPreset(preset) {
     spawnCluster('B', group.type, group.x, group.z, group.count, group.spread);
   }
 
+  engine.nudgeUnitsOutOfBlockedTerrain();
   ui.updateCounts(engine.getTeamCounts());
   setPhase('plan');
   sound.playPaint(1.2);
+}
+
+function randomizeTerrain() {
+  sound.unlock();
+  engine.clearTerrainOnly();
+  const { name, items } = generateRandomTerrainLayout();
+  const spawnedIds = [];
+  for (const item of items) {
+    const feat = engine.spawnTerrain(item.type, item.x, item.z, item.rotationY ?? 0);
+    if (feat) spawnedIds.push(feat.id);
+  }
+  // Keep any already-placed units safe on dry ground outside newly generated Lakes/Walls/Forts/Outposts
+  engine.nudgeUnitsOutOfBlockedTerrain();
+  if (spawnedIds.length > 0) {
+    undoStack.push({ kind: 'terrain', ids: spawnedIds });
+  }
+  ui.flashSetupHint(`🎲 Random Battlefield: <strong>${name}</strong>`);
+  sound.playPaint(1.05);
+}
+
+function restageSetup() {
+  engine.restoreSavedRoster();
+  undoStack.length = 0;
+  victoryDelayTimer = 0;
+  director.resetPlanCamera();
+  ui.setTool('paint');
+  setPhase('plan');
+  sound.playPaint(1.1);
 }
 
 function spawnCluster(teamId, type, cx, cz, count, spread) {
@@ -142,8 +178,10 @@ ui = new UIController({
     undoStack.length = 0;
     ui.updateCounts(engine.getTeamCounts());
   },
+  onRandomizeTerrain: () => randomizeTerrain(),
   onSelectCamera: (cam) => director.setPreset(cam),
   onRematch: () => rematchBattle(),
+  onEditSetup: () => restageSetup(),
   onNewBattle: () => newBattle(),
 }, unitThumbnails);
 

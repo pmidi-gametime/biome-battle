@@ -220,13 +220,83 @@ export class BattleEngine {
     }
   }
 
+  clearTerrainOnly() {
+    for (const t of this.terrain) this.terrainGroup.remove(t.model.root);
+    this.terrain = [];
+    this.nav.reset();
+  }
+
+  /**
+   * Nudges any unit overlapping impassable Water, Walls, Forts or Outposts cleanly onto dry ground
+   * (used after randomizing terrain or spawning clusters near lakes/walls!).
+   */
+  pushPointOutOfSolidTerrain(x, z, unitRadius = 0.55) {
+    let px = x;
+    let pz = z;
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < this.terrain.length; i++) {
+        const obs = this.terrain[i];
+        if (!obs.alive || obs.type === 'mud') continue;
+        const pad = obs.type === 'lake' ? 0.25 : 0.15;
+        const minDist = obs.radius + unitRadius + pad;
+        const dx = px - obs.x;
+        const dz = pz - obs.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDist * minDist) {
+          const d = Math.sqrt(dSq);
+          const nx = d > 0.001 ? dx / d : (px <= 0 ? -1 : 1);
+          const nz = d > 0.001 ? dz / d : 0;
+          px = THREE.MathUtils.clamp(obs.x + nx * minDist, -ARENA.HALF_W + 1.4, ARENA.HALF_W - 1.4);
+          pz = THREE.MathUtils.clamp(obs.z + nz * minDist, -ARENA.HALF_D + 1.4, ARENA.HALF_D - 1.4);
+        }
+      }
+    }
+    return { x: px, z: pz };
+  }
+
+  nudgeUnitsOutOfBlockedTerrain() {
+    for (const u of this.units) {
+      if (!u.alive || u.garrisonOutpostId) continue;
+      const safe = this.pushPointOutOfSolidTerrain(u.x, u.z, u.def.radius);
+      // Keep setup units on their original team side!
+      if (!this.running) {
+        const team = TEAMS[u.team];
+        safe.x = THREE.MathUtils.clamp(safe.x, team.minX, team.maxX);
+      }
+      u.x = safe.x;
+      u.z = safe.z;
+      if (u.model) {
+        u.model.root.position.set(u.x, getTerrainHeight(u.x, u.z), u.z);
+      }
+    }
+    this.swarmRenderer.sync(this.units, this.corpses, this.elapsed, this.finished, this.winner);
+  }
+
   spawnUnit(type, teamId, x, z, opts = {}) {
     if (this.units.length >= MAX_TOTAL_UNITS && !opts.force) return null;
     const def = UNIT_DEFS[type];
     if (!def) return null;
 
-    const cx = THREE.MathUtils.clamp(x, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
-    const cz = THREE.MathUtils.clamp(z, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
+    let cx = THREE.MathUtils.clamp(x, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
+    let cz = THREE.MathUtils.clamp(z, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
+    // Never spawn any unit inside impassable water!
+    if (this.terrain.length > 0) {
+      for (let i = 0; i < this.terrain.length; i++) {
+        const t = this.terrain[i];
+        if (!t.alive || t.type !== 'lake') continue;
+        const minDist = t.radius + def.radius + 0.2;
+        const dx = cx - t.x;
+        const dz = cz - t.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDist * minDist) {
+          const d = Math.sqrt(dSq);
+          const nx = d > 0.001 ? dx / d : (teamId === 'A' ? -1 : 1);
+          const nz = d > 0.001 ? dz / d : 0;
+          cx = THREE.MathUtils.clamp(t.x + nx * minDist, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
+          cz = THREE.MathUtils.clamp(t.z + nz * minDist, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
+        }
+      }
+    }
     const cy = getTerrainHeight(cx, cz);
 
     const isInstanced = SWARM_TYPES.has(type);
@@ -604,6 +674,30 @@ export class BattleEngine {
       if (!u.garrisonOutpostId) {
         u.x = THREE.MathUtils.clamp(u.x + u.vx * dt, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
         u.z = THREE.MathUtils.clamp(u.z + u.vz * dt, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
+        // Hard water boundary check post-velocity so knockback can NEVER launch a unit across or into water!
+        if (this.nav.hasLakes) {
+          for (let li = 0; li < this.nav.lakes.length; li++) {
+            const lk = this.nav.lakes[li];
+            if (!lk.alive) continue;
+            const minD = lk.radius + u.def.radius + 0.08;
+            const ldx = u.x - lk.x;
+            const ldz = u.z - lk.z;
+            const dSq = ldx * ldx + ldz * ldz;
+            if (dSq < minD * minD) {
+              const d = Math.sqrt(dSq);
+              const lnx = d > 0.001 ? ldx / d : (u.team === 'A' ? -1 : 1);
+              const lnz = d > 0.001 ? ldz / d : 0;
+              u.x = THREE.MathUtils.clamp(lk.x + lnx * minD, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
+              u.z = THREE.MathUtils.clamp(lk.z + lnz * minD, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
+              // Cancel inward velocity component along shoreline normal
+              const vn = u.vx * lnx + u.vz * lnz;
+              if (vn < 0) {
+                u.vx -= lnx * vn;
+                u.vz -= lnz * vn;
+              }
+            }
+          }
+        }
       }
       const damp = Math.exp(-7.5 * dt);
       u.vx *= damp;
@@ -872,49 +966,25 @@ export class BattleEngine {
   }
 
   /**
-   * Computes terrain speed modifier (Lake = wading slow + extinguishes fire; Mud = sticky bog slow + breaks charge).
+   * Computes terrain speed modifier (Mud = sticky bog slow + breaks Unicorn charge).
+   * Note: Lakes are a hard impassable boundary enforced by navigation & applyTerrainObstacles!
    */
   getTerrainMoveMultiplier(u, dt) {
     if (this.terrain.length === 0) return 1.0;
-    let mult = 1.0;
-    let inWater = false;
     let inMud = false;
 
     for (let i = 0; i < this.terrain.length; i++) {
       const t = this.terrain[i];
-      if (!t.alive || (t.type !== 'lake' && t.type !== 'mud')) continue;
+      if (!t.alive || t.type !== 'mud') continue;
       const dx = u.x - t.x;
       const dz = u.z - t.z;
       if (dx * dx + dz * dz <= t.radius * t.radius) {
-        if (t.type === 'lake') inWater = true;
-        else inMud = true;
+        inMud = true;
+        break;
       }
     }
 
-    if (inWater) {
-      mult = u.type === 'tank' ? 0.55 : 0.38;
-      if (u.burnTimer > 0) {
-        u.burnTimer = 0;
-        if (u.model?.parts.fireAura) u.model.parts.fireAura.visible = false;
-        this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.8, u.z, 0xe8f6ff, 4);
-      }
-      if (Math.random() < dt * 4.5) {
-        this.effects.spawnParticle(
-          u.x + (Math.random() - 0.5) * 0.5,
-          getTerrainHeight(u.x, u.z) + 0.2,
-          u.z + (Math.random() - 0.5) * 0.5,
-          (Math.random() - 0.5) * 1.4,
-          1.8,
-          (Math.random() - 0.5) * 1.4,
-          Math.random() > 0.4 ? 0xb5ecff : 0xffffff,
-          0.09,
-          0.36,
-          12,
-          false
-        );
-      }
-    } else if (inMud) {
-      mult = u.type === 'tank' ? 0.52 : 0.45;
+    if (inMud) {
       if (u.type === 'unicorn') u.chargeMomentum = 0;
       if (Math.random() < dt * 3.8) {
         this.effects.spawnParticle(
@@ -931,8 +1001,9 @@ export class BattleEngine {
           false
         );
       }
+      return u.type === 'tank' ? 0.52 : 0.45;
     }
-    return mult;
+    return 1.0;
   }
 
   /**
@@ -964,20 +1035,19 @@ export class BattleEngine {
   }
 
   /**
-   * Smoothly prevents penetration into solid Stone Walls & Tree trunks while guiding
-   * tangent slide along the unit's actual facing/flow heading instead of fighting it.
+   * Hard non-penetration boundary for impassable Lakes, Stone Walls, Trees, Forts & Outposts.
    */
   applyTerrainObstacles(alive, dt) {
     if (this.terrain.length === 0) return;
     for (let tIdx = 0; tIdx < this.terrain.length; tIdx++) {
       const obs = this.terrain[tIdx];
-      if (!obs.alive || (obs.type !== 'wall' && obs.type !== 'tree' && obs.type !== 'fort' && obs.type !== 'outpost')) continue;
-      const searchR = obs.radius + 1.9;
+      if (!obs.alive || obs.type === 'mud') continue;
+      const searchR = obs.radius + 2.1;
       this.forEachNearby(obs.x, obs.z, searchR, (u) => {
         if (u.garrisonOutpostId) return;
         const dx = u.x - obs.x;
         const dz = u.z - obs.z;
-        const minDist = u.def.radius + obs.radius;
+        const minDist = u.def.radius + obs.radius + (obs.type === 'lake' ? 0.08 : 0);
         const distSq = dx * dx + dz * dz;
         if (distSq < minDist * minDist && distSq > 0.00001) {
           const dist = Math.sqrt(distSq);
@@ -986,7 +1056,7 @@ export class BattleEngine {
           const overlap = minDist - dist;
           u.x += nx * overlap;
           u.z += nz * overlap;
-          // Slide tangent along unit's current heading (aligned with flow field) so armies glide cleanly past corners
+          // Slide tangent along unit's current heading (aligned with flow field) so armies glide cleanly along shorelines & walls
           const fx = Math.sin(u.facing);
           const fz = Math.cos(u.facing);
           const tx = -nz;
@@ -1464,29 +1534,6 @@ export class BattleEngine {
       }
     }
 
-    // --- BURNING REFLEX: SPRINT INTO A NEARBY LAKE TO EXTINGUISH FLAMES! ---
-    if (
-      !garrisonOutpost &&
-      u.burnTimer > 0.55 &&
-      u.type !== 'tank' &&
-      u.type !== 'terminator' &&
-      this.nav.hasLakes
-    ) {
-      const nearLake = this.nav.findNearestLake(u.x, u.z, 9.5);
-      if (nearLake) {
-        const lakeMult = this.getTerrainMoveMultiplier(u, dt);
-        if (u.burnTimer > 0) {
-          const lSteer = this.nav.getPointSteer(u.x, u.z, nearLake.x, nearLake.z);
-          const dashSpeed = u.def.speed * 1.16 * lakeMult;
-          u.x += lSteer.x * dashSpeed * dt;
-          u.z += lSteer.z * dashSpeed * dt;
-          u.facing = lerpAngle(u.facing, Math.atan2(lSteer.x, lSteer.z), Math.min(1, dt * 13));
-          u.walkPhase += dt * (dashSpeed * 2.8);
-          return;
-        }
-      }
-    }
-
     // --- CAT SKITTISH & CORNERED FURY BEHAVIOR ---
     if (u.type === 'cat' && enemyUnits.length > 0) {
       let closeEnemies = 0;
@@ -1647,11 +1694,12 @@ export class BattleEngine {
     const terrainMult = garrisonOutpost ? 1.0 : this.getTerrainMoveMultiplier(u, dt);
     const stepDt = dt * terrainMult;
 
-    // Check whether enemies are reachable around Stone Walls or completely walled off
+    // Check whether enemies are reachable around obstacles, or walled off by a breachable Stone Wall
     const reachable = garrisonOutpost ? true : this.nav.isReachable(u.team, u.x, u.z);
+    const wallSealed = !reachable && this.nav.canBreachReach(u.team, u.x, u.z);
     const advance = garrisonOutpost
       ? { x: nx, z: nz }
-      : this.computeTacticalAdvance(u, target, targetIsStruct, nx, nz, dist, reachable);
+      : this.computeTacticalAdvance(u, target, targetIsStruct, nx, nz, dist, !wallSealed);
 
     const turnRate = u.type === 'tank' ? 3.2 : 10.0;
     const targetAngle = Math.atan2(nx, nz);
@@ -1713,7 +1761,7 @@ export class BattleEngine {
           u.walkPhase += stepDt * 8;
         } else if (dist > effectiveRange * 0.9) {
           // If completely walled off & out of enemy range, blast the blocking wall to open a breach!
-          const breachWall = !reachable ? this.nav.findBreachWall(u.team, u.x, u.z) : null;
+          const breachWall = wallSealed ? this.nav.findBreachWall(u.team, u.x, u.z) : null;
           if (breachWall) {
             const wDist = Math.hypot(breachWall.x - u.x, breachWall.z - u.z);
             if (wDist <= u.def.attackRange + breachWall.radius) {
@@ -1795,7 +1843,7 @@ export class BattleEngine {
       }
 
       // Advance smoothly around walls/hazards; if wall-sealed, melt the blocking breach wall!
-      if (!garrisonOutpost && !reachable) {
+      if (!garrisonOutpost && wallSealed) {
         const breachWall = this.nav.findBreachWall(u.team, u.x, u.z);
         if (breachWall) {
           const wdx = breachWall.x - u.x;
@@ -1862,7 +1910,7 @@ export class BattleEngine {
       }
 
       // If completely walled off & target is out of range, advance and help chip the blocking breach wall
-      if (!garrisonOutpost && !reachable) {
+      if (!garrisonOutpost && wallSealed) {
         const breachWall = this.nav.findBreachWall(u.team, u.x, u.z);
         if (breachWall) {
           const wdx = breachWall.x - u.x;
@@ -1942,7 +1990,7 @@ export class BattleEngine {
         u.turretAngle = lerpAngle(u.turretAngle, targetAngle, Math.min(1, dt * 6.5));
         u.walkPhase += stepDt * 5;
       } else if (dist > effectiveRange * 0.88) {
-        const breachWall = !reachable ? this.nav.findBreachWall(u.team, u.x, u.z) : null;
+        const breachWall = wallSealed ? this.nav.findBreachWall(u.team, u.x, u.z) : null;
         if (breachWall) {
           const wDist = Math.hypot(breachWall.x - u.x, breachWall.z - u.z);
           if (wDist <= u.def.attackRange) {
@@ -1988,7 +2036,7 @@ export class BattleEngine {
       }
 
       // If enemies are completely sealed behind a wall, smash or hurl boulders at the blocking wall!
-      if (!reachable) {
+      if (wallSealed) {
         const breachWall = this.nav.findBreachWall(u.team, u.x, u.z);
         if (breachWall) {
           const wdx = breachWall.x - u.x;
@@ -2028,7 +2076,7 @@ export class BattleEngine {
 
     // --- MELEE UNITS (Ant, Cat, Rat, Ape, Bush Baby, Elephant, Roman, Unicorn, Zombie, T-Rex) ---
     // If completely walled off with no gap around the Stone Wall, actively smash the blocking wall!
-    if (!reachable && this.nav.hasWalls) {
+    if (wallSealed && this.nav.hasWalls) {
       const breachWall = this.nav.findBreachWall(u.team, u.x, u.z);
       if (breachWall) {
         const wdx = breachWall.x - u.x;

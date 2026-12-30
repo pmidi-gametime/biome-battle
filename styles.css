@@ -518,6 +518,29 @@ html, body {
   border-radius: 999px;
 }
 
+.panel-action-btn {
+  padding: 2px 9px;
+  border: 1.5px solid rgba(45, 55, 72, 0.14);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 2px 5px rgba(32, 42, 60, 0.08);
+  transition: transform 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+}
+
+.panel-action-btn:hover {
+  transform: translateY(-1px);
+  background: #f5f2e9;
+  border-color: var(--ink);
+}
+
+.panel-action-btn:active {
+  transform: translateY(0);
+}
+
 .panel-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

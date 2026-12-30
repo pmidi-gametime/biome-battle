@@ -75,16 +75,19 @@ export class UIController {
       toolMove: document.getElementById('tool-move'),
       btnUndo: document.getElementById('btn-undo'),
       btnClearAll: document.getElementById('btn-clear-all'),
+      btnRandomTerrain: document.getElementById('btn-random-terrain'),
       powerA: document.getElementById('power-a'),
       powerB: document.getElementById('power-b'),
       btnPrimaryCta: document.getElementById('btn-primary-cta'),
       broadcastBar: document.getElementById('broadcast-bar'),
       camPills: document.getElementById('cam-pills'),
       btnRematch: document.getElementById('btn-rematch'),
+      btnEditSetup: document.getElementById('btn-edit-setup'),
       btnNewBattle: document.getElementById('btn-new-battle'),
       victoryOverlay: document.getElementById('victory-overlay'),
       victoryBadge: document.getElementById('victory-badge'),
       btnVictoryRematch: document.getElementById('btn-victory-rematch'),
+      btnVictoryEdit: document.getElementById('btn-victory-edit'),
       btnVictoryNew: document.getElementById('btn-victory-new'),
     };
 
@@ -274,6 +277,9 @@ export class UIController {
 
     this.el.btnUndo.addEventListener('click', () => this.cb.onUndo());
     this.el.btnClearAll.addEventListener('click', () => this.cb.onClearAll());
+    if (this.el.btnRandomTerrain) {
+      this.el.btnRandomTerrain.addEventListener('click', () => this.cb.onRandomizeTerrain());
+    }
 
     this.el.btnPrimaryCta.addEventListener('click', () => {
       this.cb.onRequestStartBattle();
@@ -288,8 +294,10 @@ export class UIController {
     });
 
     this.el.btnRematch.addEventListener('click', () => this.cb.onRematch());
+    if (this.el.btnEditSetup) this.el.btnEditSetup.addEventListener('click', () => this.cb.onEditSetup());
     this.el.btnNewBattle.addEventListener('click', () => this.cb.onNewBattle());
     this.el.btnVictoryRematch.addEventListener('click', () => this.cb.onRematch());
+    if (this.el.btnVictoryEdit) this.el.btnVictoryEdit.addEventListener('click', () => this.cb.onEditSetup());
     this.el.btnVictoryNew.addEventListener('click', () => this.cb.onNewBattle());
   }
 }
