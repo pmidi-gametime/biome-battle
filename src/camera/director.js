@@ -14,16 +14,18 @@ export class CameraDirector {
     this.mode = 'plan'; // 'plan' | 'battle'
     this.preset = 'auto'; // 'auto' | 'wide' | 'manual'
 
-    this.pos = new THREE.Vector3(0, 68.0, 60.0);
-    this.look = new THREE.Vector3(0, 0, 12.8);
+    // Interactive Setup/Planning spherical camera state — centered cleanly between left/right unit panels!
+    this.planTarget = new THREE.Vector3(0, 0, 1.4);
+    this.planYaw = 0;
+    this.planPitch = 0.97;
+    this.planDist = this.getDefaultPlanDist();
+
+    const initH = Math.cos(this.planPitch) * this.planDist;
+    const initV = Math.sin(this.planPitch) * this.planDist;
+    this.pos = new THREE.Vector3(this.planTarget.x, this.planTarget.y + initV, this.planTarget.z + initH);
+    this.look = this.planTarget.clone();
     this.desiredPos = this.pos.clone();
     this.desiredLook = this.look.clone();
-
-    // Interactive Setup/Planning spherical camera state (zoom + pan around expanded 72x48 plains!)
-    this.planTarget = new THREE.Vector3(0, 0, 12.8);
-    this.planYaw = 0;
-    this.planPitch = 0.965;
-    this.planDist = 82.8;
 
     // Manual battle spherical camera state
     this.manualTarget = new THREE.Vector3(0, 0.5, 0);
@@ -63,11 +65,24 @@ export class CameraDirector {
     }
   }
 
+  getDefaultPlanDist() {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const aspect = this.camera.aspect || vw / Math.max(1, vh);
+    // Account for both left & right sidebars (~220px each on desktop, ~188px on compact) so the full 72x48 plains clears them!
+    const sideW = vw <= 1100 ? 192 : Math.max(206, Math.min(246, vw * 0.16 + 14));
+    const clearFrac = Math.max(0.46, (vw - sideW * 2) / Math.max(1, vw));
+    const halfFovRad = THREE.MathUtils.degToRad((this.camera.fov || 42) * 0.5);
+    const tanH = Math.tan(halfFovRad) * aspect;
+    const needed = (ARENA.HALF_W + 4.8) / Math.max(0.18, clearFrac * tanH);
+    return THREE.MathUtils.clamp(needed, 80, 165);
+  }
+
   resetPlanCamera() {
-    this.planTarget.set(0, 0, 12.8);
+    this.planTarget.set(0, 0, 1.4);
     this.planYaw = 0;
-    this.planPitch = 0.965;
-    this.planDist = 82.8;
+    this.planPitch = 0.97;
+    this.planDist = this.getDefaultPlanDist();
   }
 
   panPlan(screenDx, screenDy) {
@@ -92,7 +107,7 @@ export class CameraDirector {
 
   zoomPlan(deltaY) {
     const factor = 1 + THREE.MathUtils.clamp(deltaY * 0.0014, -0.25, 0.25);
-    this.planDist = THREE.MathUtils.clamp(this.planDist * factor, 16, 102);
+    this.planDist = THREE.MathUtils.clamp(this.planDist * factor, 16, 175);
   }
 
   /**

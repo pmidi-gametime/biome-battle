@@ -73,50 +73,80 @@
       </div>
     </header>
 
-    <!-- TERRITORY HINT BANNER (Planning only) -->
-    <div id="territory-banner" class="territory-banner neutral">
-      <span id="territory-text">Draw on <strong class="txt-blue">Left (Team A)</strong> or <strong class="txt-red">Right (Team B)</strong> • Scroll to zoom • Use <strong>Move</strong> or right-drag to pan</span>
+    <!-- TOP SETUP TOOLBAR (Draw / Erase / Move / Undo / Clear + Power Balance) -->
+    <div id="setup-toolbar" class="setup-toolbar">
+      <div class="seg-group">
+        <button id="tool-paint" class="seg-btn active" title="Draw units or terrain onto field">🖌️ Draw</button>
+        <button id="tool-erase" class="seg-btn" title="Erase units or terrain">🧹 Erase</button>
+        <button id="tool-move" class="seg-btn" title="Click &amp; drag to move map (or right-drag anytime)">✋ Move</button>
+      </div>
+
+      <div class="toolbar-sep"></div>
+
+      <div class="mini-actions">
+        <button id="btn-undo" class="mini-btn" title="Undo last stroke">↩</button>
+        <button id="btn-clear-all" class="mini-btn danger" title="Clear entire field">🗑️</button>
+      </div>
+
+      <div class="toolbar-sep"></div>
+
+      <div class="power-summary">
+        <span class="pow-a">Blue ⚡<strong id="power-a">0</strong></span>
+        <span class="pow-vs">vs</span>
+        <span class="pow-b">Red ⚡<strong id="power-b">0</strong></span>
+      </div>
     </div>
 
-    <!-- PLANNING DOCK (Stand-alone floating Start Battle + Full-Width Edge-to-Edge Unit Bar) -->
-    <section id="planning-dock" class="planning-dock">
+    <!-- TRANSIENT HINT BANNER (Only pops up briefly when prompting player) -->
+    <div id="territory-banner" class="territory-banner neutral hidden">
+      <span id="territory-text">Draw on <strong class="txt-blue">Left (Team A)</strong> or <strong class="txt-red">Right (Team B)</strong></span>
+    </div>
+
+    <!-- PLANNING SIDE PANELS & BOTTOM START CTA (All units & terrain visible at once!) -->
+    <section id="planning-dock" class="planning-workspace">
+      <!-- LEFT SIDEBAR: Animals & Army -->
+      <aside class="side-column side-left">
+        <div class="palette-panel">
+          <div class="panel-header">
+            <span class="panel-title">🐾 Animals</span>
+            <span class="panel-count">6</span>
+          </div>
+          <div id="palette-animals" class="panel-grid"></div>
+        </div>
+
+        <div class="palette-panel">
+          <div class="panel-header">
+            <span class="panel-title">⚔️ Army</span>
+            <span class="panel-count">6</span>
+          </div>
+          <div id="palette-army" class="panel-grid"></div>
+        </div>
+      </aside>
+
+      <!-- RIGHT SIDEBAR: Mythical & Terrain -->
+      <aside class="side-column side-right">
+        <div class="palette-panel">
+          <div class="panel-header">
+            <span class="panel-title">✨ Mythical</span>
+            <span class="panel-count">6</span>
+          </div>
+          <div id="palette-mythical" class="panel-grid"></div>
+        </div>
+
+        <div class="palette-panel terrain-panel">
+          <div class="panel-header">
+            <span class="panel-title">🗺️ Terrain</span>
+            <span class="panel-count">4</span>
+          </div>
+          <div id="palette-terrain" class="panel-grid terrain-grid"></div>
+        </div>
+      </aside>
+
+      <!-- BOTTOM FLOATING START BATTLE BUTTON -->
       <div class="floating-cta-row">
         <button id="btn-primary-cta" class="primary-cta battle floating-start">
           ⚔️ START BATTLE
         </button>
-      </div>
-
-      <div class="dock-surface">
-        <div class="dock-header">
-          <div class="cat-tabs" id="cat-tabs">
-            <button class="cat-tab active" data-cat="all">All (18)</button>
-            <button class="cat-tab" data-cat="animals">🐾 Animals (6)</button>
-            <button class="cat-tab" data-cat="army">⚔️ Army (6)</button>
-            <button class="cat-tab" data-cat="mythical">✨ Mythical (6)</button>
-            <button class="cat-tab" data-cat="terrain">🗺️ Terrain (4)</button>
-          </div>
-
-          <div class="dock-tools">
-            <div class="power-summary">
-              <span class="pow-a">Blue ⚡<strong id="power-a">0</strong></span>
-              <span class="pow-vs">vs</span>
-              <span class="pow-b">Red ⚡<strong id="power-b">0</strong></span>
-            </div>
-
-            <div class="seg-group">
-              <button id="tool-paint" class="seg-btn active" title="Draw units onto field">🖌️ Draw</button>
-              <button id="tool-erase" class="seg-btn" title="Erase units">🧹 Erase</button>
-              <button id="tool-move" class="seg-btn" title="Click &amp; drag to move map (or right-drag anytime)">✋ Move</button>
-            </div>
-
-            <div class="mini-actions">
-              <button id="btn-undo" class="mini-btn" title="Undo last stroke">↩</button>
-              <button id="btn-clear-all" class="mini-btn danger" title="Clear entire field">🗑️</button>
-            </div>
-          </div>
-        </div>
-
-        <div id="unit-palette" class="unit-palette"></div>
       </div>
     </section>
 

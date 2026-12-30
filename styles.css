@@ -400,10 +400,35 @@ html, body {
   margin-top: 2px;
 }
 
-/* --- TERRITORY HINT BANNER --- */
+/* --- TOP SETUP TOOLBAR (Draw / Erase / Move / Undo / Clear + Power) --- */
+.setup-toolbar {
+  position: absolute;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--cream);
+  backdrop-filter: blur(12px);
+  border: 1.5px solid var(--border);
+  border-radius: 999px;
+  box-shadow: var(--shadow);
+  z-index: 20;
+  white-space: nowrap;
+}
+
+.toolbar-sep {
+  width: 1px;
+  height: 20px;
+  background: rgba(45, 55, 72, 0.14);
+}
+
+/* --- TERRITORY HINT BANNER (Transient Toast) --- */
 .territory-banner {
   position: absolute;
-  top: 72px;
+  top: 106px;
   left: 50%;
   transform: translateX(-50%);
   padding: 6px 15px;
@@ -412,14 +437,14 @@ html, body {
   font-weight: 600;
   white-space: nowrap;
   backdrop-filter: blur(10px);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
   pointer-events: none;
-  z-index: 15;
+  z-index: 22;
   transition: all 0.2s ease;
 }
 
 .territory-banner.neutral {
-  background: var(--cream);
+  background: var(--cream-solid);
   border: 1.5px solid var(--border);
   color: var(--ink);
 }
@@ -427,24 +452,94 @@ html, body {
 .txt-blue { color: var(--blue-dark); }
 .txt-red { color: var(--red-dark); }
 
-/* --- PLANNING DOCK (Edge-to-Edge Bar + Stand-Alone Floating Start Button) --- */
-.planning-dock {
+/* --- PLANNING WORKSPACE (4 Side Panels + Bottom Floating Start Button) --- */
+.planning-workspace {
   position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  width: 100%;
+  inset: 0;
+  pointer-events: none;
+  z-index: 18;
+}
+
+.side-column {
+  position: absolute;
+  top: 62px;
+  bottom: 16px;
+  width: clamp(192px, 16vw, 232px);
   display: flex;
   flex-direction: column;
   gap: 10px;
   pointer-events: none;
-  z-index: 20;
+}
+
+.side-left {
+  left: 14px;
+}
+
+.side-right {
+  right: 14px;
+}
+
+.palette-panel {
+  pointer-events: auto;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  background: rgba(255, 252, 244, 0.92);
+  backdrop-filter: blur(14px);
+  border: 1.5px solid var(--border);
+  border-radius: 20px;
+  box-shadow: var(--shadow);
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+  flex-shrink: 0;
+}
+
+.panel-title {
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.3px;
+  color: var(--ink);
+}
+
+.panel-count {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--muted);
+  background: rgba(45, 55, 72, 0.08);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.panel-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.panel-grid.terrain-grid {
+  grid-template-rows: repeat(2, minmax(0, 1fr));
 }
 
 .floating-cta-row {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   justify-content: center;
   pointer-events: none;
+  z-index: 22;
 }
 
 .floating-start {
@@ -456,142 +551,88 @@ html, body {
   box-shadow: 0 6px 0 #1d7036, 0 12px 26px rgba(56, 168, 92, 0.42);
 }
 
-.dock-surface {
-  pointer-events: auto;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 11px 18px 14px;
-  background: rgba(255, 252, 244, 0.95);
-  backdrop-filter: blur(14px);
-  border-top: 1.5px solid var(--border);
-  border-radius: 20px 20px 0 0;
-  box-shadow: 0 -10px 30px rgba(32, 42, 60, 0.14);
-}
-
-.dock-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.dock-tools {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.cat-tabs {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.cat-tab {
-  padding: 5px 12px;
-  border: none;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.06);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.cat-tab.active {
-  background: var(--ink);
-  color: #fff;
-}
-
-.unit-palette {
-  display: flex;
-  align-items: stretch;
-  gap: 9px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(45, 55, 72, 0.25) transparent;
-}
-
-.unit-palette::-webkit-scrollbar {
-  height: 6px;
-}
-
-.unit-palette::-webkit-scrollbar-thumb {
-  background: rgba(45, 55, 72, 0.24);
-  border-radius: 999px;
-}
-
 .unit-card {
   position: relative;
-  flex: 0 0 108px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 9px 7px 8px;
-  border-radius: 16px;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 4px 5px;
+  border-radius: 14px;
   border: 2px solid rgba(45, 55, 72, 0.1);
   background: #ffffff;
   cursor: pointer;
+  overflow: hidden;
   transition: transform 0.12s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .unit-card:hover {
   transform: translateY(-2px);
-  box-shadow: 0 6px 14px rgba(24, 34, 52, 0.1);
+  box-shadow: 0 6px 14px rgba(24, 34, 52, 0.12);
 }
 
 .unit-card.selected {
   border-color: var(--ink);
   background: #f5f2e9;
-  box-shadow: 0 4px 12px rgba(36, 41, 51, 0.18);
+  box-shadow: 0 4px 12px rgba(36, 41, 51, 0.2);
 }
 
 .unit-icon {
-  width: 66px;
-  height: 66px;
+  width: clamp(38px, 5.8vh, 56px);
+  height: clamp(38px, 5.8vh, 56px);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 32px;
+  font-size: 26px;
   line-height: 1;
+  flex-shrink: 0;
 }
 
 .unit-thumb {
-  width: 66px;
-  height: 66px;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   pointer-events: none;
   filter: drop-shadow(0 3px 4px rgba(24, 34, 52, 0.2));
 }
 
+.terrain-card .unit-icon {
+  width: clamp(46px, 7.2vh, 68px);
+  height: clamp(46px, 7.2vh, 68px);
+}
+
 .unit-name {
-  font-size: 12.5px;
+  font-size: 10.5px;
   font-weight: 800;
   text-align: center;
-  line-height: 1.15;
+  line-height: 1.08;
+  max-width: 100%;
+  white-space: normal;
+  word-break: keep-all;
 }
 
 .unit-sub {
-  font-size: 10px;
+  font-size: 9.5px;
   color: var(--muted);
   font-weight: 600;
+  line-height: 1.1;
 }
 
 .unit-power {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  font-size: 10px;
+  top: 4px;
+  right: 4px;
+  font-size: 9px;
   font-weight: 800;
   color: #b46a10;
   background: #fff2d6;
-  padding: 1px 6px;
+  padding: 1px 5px;
   border-radius: 999px;
+  line-height: 1.25;
 }
 
 .seg-group {
@@ -829,15 +870,38 @@ html, body {
   gap: 12px;
 }
 
-@media (max-width: 1020px) {
+@media (max-width: 1100px) {
   .badge-mini {
     display: none;
   }
-  .unit-card {
-    flex: 0 0 98px;
+  .side-column {
+    width: 176px;
   }
-  .unit-icon, .unit-thumb {
-    width: 58px;
-    height: 58px;
+  .unit-name {
+    font-size: 10px;
+  }
+}
+
+@media (max-height: 680px) {
+  .side-column {
+    top: 56px;
+    bottom: 10px;
+    gap: 7px;
+  }
+  .palette-panel {
+    padding: 7px;
+    gap: 5px;
+  }
+  .unit-icon {
+    width: 34px;
+    height: 34px;
+  }
+  .terrain-card .unit-icon {
+    width: 42px;
+    height: 42px;
+  }
+  .floating-start {
+    padding: 12px 34px;
+    font-size: 16px;
   }
 }

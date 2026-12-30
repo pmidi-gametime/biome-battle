@@ -428,6 +428,7 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  if (phase === 'plan') director.resetPlanCamera();
 });
 
 // --- BOOT WITH A CLEAN EMPTY OPEN PLAINS FIELD ---

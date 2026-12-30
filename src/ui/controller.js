@@ -49,6 +49,7 @@ export class UIController {
       canvas: document.getElementById('game-canvas'),
       btnMute: document.getElementById('btn-mute'),
       setupBalanceHud: document.getElementById('setup-balance-hud'),
+      setupToolbar: document.getElementById('setup-toolbar'),
       countPillA: document.getElementById('count-pill-a'),
       countPillB: document.getElementById('count-pill-b'),
       broadcastHud: document.getElementById('broadcast-hud'),
@@ -63,8 +64,10 @@ export class UIController {
       territoryBanner: document.getElementById('territory-banner'),
       territoryText: document.getElementById('territory-text'),
       planningDock: document.getElementById('planning-dock'),
-      catTabs: document.getElementById('cat-tabs'),
-      unitPalette: document.getElementById('unit-palette'),
+      paletteAnimals: document.getElementById('palette-animals'),
+      paletteArmy: document.getElementById('palette-army'),
+      paletteMythical: document.getElementById('palette-mythical'),
+      paletteTerrain: document.getElementById('palette-terrain'),
       toolPaint: document.getElementById('tool-paint'),
       toolErase: document.getElementById('tool-erase'),
       toolMove: document.getElementById('tool-move'),
@@ -103,17 +106,54 @@ export class UIController {
   }
 
   renderPalette() {
-    this.el.unitPalette.innerHTML = '';
+    const containers = {
+      animals: this.el.paletteAnimals,
+      army: this.el.paletteArmy,
+      mythical: this.el.paletteMythical,
+      terrain: this.el.paletteTerrain,
+    };
+    for (const c of Object.values(containers)) {
+      if (c) c.innerHTML = '';
+    }
 
-    // Terrain Modifier Brushes tab!
-    if (this.category === 'terrain') {
+    // Populate Animals, Army, and Mythical side panels simultaneously so every unit is always visible!
+    for (const id of ACTIVE_UNIT_ORDER) {
+      const def = UNIT_DEFS[id];
+      const container = containers[def.category];
+      if (!container) continue;
+
+      const isSel = this.selectedKind === 'unit' && this.selectedUnit === id;
+      const card = document.createElement('button');
+      card.className = `unit-card ${isSel ? 'selected' : ''}`;
+      card.dataset.unit = id;
+      card.title = `${def.name} (⚡${def.power}) — ${def.shortDesc}`;
+      const thumbUrl = this.unitThumbnails[id];
+      const iconHtml = thumbUrl
+        ? `<img class="unit-thumb" src="${thumbUrl}" alt="${def.name}" />`
+        : `${UNIT_ICONS[id] || '🎲'}`;
+      card.innerHTML = `
+        <span class="unit-power">⚡${def.power}</span>
+        <span class="unit-icon">${iconHtml}</span>
+        <span class="unit-name">${def.name}</span>
+      `;
+      card.addEventListener('click', () => {
+        this.selectedKind = 'unit';
+        this.selectedUnit = id;
+        this.setTool('paint');
+        this.renderPalette();
+      });
+      container.appendChild(card);
+    }
+
+    // Populate Terrain side panel
+    if (containers.terrain) {
       for (const tid of TERRAIN_ORDER) {
         const def = TERRAIN_DEFS[tid];
         const isSel = this.selectedKind === 'terrain' && this.selectedTerrain === tid;
         const card = document.createElement('button');
-        card.className = `unit-card ${isSel ? 'selected' : ''}`;
+        card.className = `unit-card terrain-card ${isSel ? 'selected' : ''}`;
         card.dataset.terrain = tid;
-        card.title = def.shortDesc;
+        card.title = `${def.name} — ${def.shortDesc}`;
         const thumbUrl = this.unitThumbnails[`terrain_${tid}`];
         const iconHtml = thumbUrl
           ? `<img class="unit-thumb" src="${thumbUrl}" alt="${def.name}" />`
@@ -129,36 +169,8 @@ export class UIController {
           this.setTool('paint');
           this.renderPalette();
         });
-        this.el.unitPalette.appendChild(card);
+        containers.terrain.appendChild(card);
       }
-      return;
-    }
-
-    for (const id of ACTIVE_UNIT_ORDER) {
-      const def = UNIT_DEFS[id];
-      if (this.category !== 'all' && def.category !== this.category) continue;
-
-      const isSel = this.selectedKind === 'unit' && this.selectedUnit === id;
-      const card = document.createElement('button');
-      card.className = `unit-card ${isSel ? 'selected' : ''}`;
-      card.dataset.unit = id;
-      const thumbUrl = this.unitThumbnails[id];
-      const iconHtml = thumbUrl
-        ? `<img class="unit-thumb" src="${thumbUrl}" alt="${def.name}" />`
-        : `${UNIT_ICONS[id] || '🎲'}`;
-      card.innerHTML = `
-        <span class="unit-power">⚡${def.power}</span>
-        <span class="unit-icon">${iconHtml}</span>
-        <span class="unit-name">${def.name}</span>
-        <span class="unit-sub">${def.role.split('•')[0].trim()}</span>
-      `;
-      card.addEventListener('click', () => {
-        this.selectedKind = 'unit';
-        this.selectedUnit = id;
-        this.setTool('paint');
-        this.renderPalette();
-      });
-      this.el.unitPalette.appendChild(card);
     }
   }
 
@@ -177,10 +189,11 @@ export class UIController {
     this.el.canvas.classList.toggle('battle-cursor', isBattle);
     this.el.canvas.classList.toggle('move-cursor', !isBattle && this.tool === 'move');
     this.el.setupBalanceHud.classList.toggle('hidden', isBattle);
+    if (this.el.setupToolbar) this.el.setupToolbar.classList.toggle('hidden', isBattle);
     this.el.broadcastHud.classList.toggle('hidden', !isBattle);
     this.el.planningDock.classList.toggle('hidden', isBattle);
     this.el.broadcastBar.classList.toggle('hidden', !isBattle);
-    this.el.territoryBanner.classList.toggle('hidden', isBattle);
+    this.el.territoryBanner.classList.add('hidden');
     this.el.presetsWrap.classList.toggle('hidden', isBattle);
     this.el.victoryOverlay.classList.add('hidden');
 
@@ -210,13 +223,12 @@ export class UIController {
   }
 
   flashSetupHint(html) {
-    const defaultHtml =
-      'Draw on <strong class="txt-blue">Left (Team A)</strong> or <strong class="txt-red">Right (Team B)</strong> • Scroll to zoom • Use <strong>Move</strong> or right-drag to pan';
     this.el.territoryText.innerHTML = html;
+    this.el.territoryBanner.classList.remove('hidden');
     clearTimeout(this._hintTimer);
     this._hintTimer = setTimeout(() => {
-      this.el.territoryText.innerHTML = defaultHtml;
-    }, 2600);
+      this.el.territoryBanner.classList.add('hidden');
+    }, 2800);
   }
 
   showVictory(winner) {
@@ -254,14 +266,6 @@ export class UIController {
       this.el.presetsMenu.classList.toggle('hidden');
     });
     document.addEventListener('click', () => this.el.presetsMenu.classList.add('hidden'));
-
-    this.el.catTabs.addEventListener('click', (e) => {
-      const btn = e.target.closest('.cat-tab');
-      if (!btn) return;
-      this.category = btn.dataset.cat;
-      this.el.catTabs.querySelectorAll('.cat-tab').forEach((t) => t.classList.toggle('active', t === btn));
-      this.renderPalette();
-    });
 
     this.el.toolPaint.addEventListener('click', () => this.setTool('paint'));
     this.el.toolErase.addEventListener('click', () => this.setTool('erase'));
