@@ -44,14 +44,19 @@ export function generateUnitThumbnails(size = 128) {
       cat: 0.92,
       rat: 0.95,
       ape: 0.42,
+      bush_baby: 0.48,
       roman: 0.48,
+      roman_spearman: 0.56,
       soldier: 0.52,
       flamethrower: 0.68,
       tank: 0.72,
+      terminator: 0.44,
       trex: 0.85,
       unicorn: 0.88,
       zombie: 0.46,
       cyclops: 0.4,
+      elf_archer: 0.58,
+      mage: 0.46,
     };
 
     for (const id of ACTIVE_UNIT_ORDER) {

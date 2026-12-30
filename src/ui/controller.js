@@ -11,14 +11,19 @@ const UNIT_ICONS = {
   cat: '🐱',
   rat: '🐀',
   ape: '🦍',
+  bush_baby: '🐒',
   roman: '🛡️',
+  roman_spearman: '🔱',
   soldier: '🪖',
   flamethrower: '🔥',
   tank: '🚜',
+  terminator: '🤖',
   trex: '🦖',
   unicorn: '🦄',
   zombie: '🧟',
   cyclops: '👁️',
+  elf_archer: '🏹',
+  mage: '🧙',
 };
 
 export class UIController {

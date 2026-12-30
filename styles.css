@@ -46,7 +46,11 @@ html, body {
 }
 
 #game-canvas.battle-cursor {
-  cursor: default;
+  cursor: grab;
+}
+
+#game-canvas.battle-cursor.dragging {
+  cursor: grabbing;
 }
 
 .hidden {

@@ -1,21 +1,29 @@
 import * as THREE from '../../vendor/three.module.min.js';
-import { getTerrainHeight } from '../scene/diorama.js';
+import { ARENA } from '../config/units.js';
 
 /**
- * Calm, High-Level Broadcast Camera Director!
- * Keeps the entire battlefield action comfortably framed with smooth, gentle motion
- * (no jarring cuts or dizzying spins), plus quick camera angle presets.
+ * Simplified Broadcast & Interactive Camera Director!
+ * Three crisp battle views:
+ *  - 'auto': Calm high-level overview smoothly framing the active clash
+ *  - 'wide': Full wide panorama of the entire expanded 72x48 plains
+ *  - 'manual': Full user control (drag to pan map, right-drag/Shift-drag to orbit, scroll to zoom, WASD/Arrows to pan)
  */
 export class CameraDirector {
   constructor(camera) {
     this.camera = camera;
     this.mode = 'plan'; // 'plan' | 'battle'
-    this.preset = 'auto'; // 'auto' | 'wide' | 'action' | 'hero' | 'overhead'
+    this.preset = 'auto'; // 'auto' | 'wide' | 'manual'
 
     this.pos = new THREE.Vector3(0, 68.0, 60.0);
     this.look = new THREE.Vector3(0, 0, 12.8);
     this.desiredPos = this.pos.clone();
     this.desiredLook = this.look.clone();
+
+    // Manual spherical camera state
+    this.manualTarget = new THREE.Vector3(0, 0.5, 0);
+    this.manualYaw = 0;
+    this.manualPitch = 0.72; // radians above horizon
+    this.manualDist = 42;
 
     this.driftTime = 0;
     this.statusLabel = 'Sandbox Setup';
@@ -28,19 +36,67 @@ export class CameraDirector {
     this.mode = mode;
     if (mode === 'battle') {
       this.driftTime = 0;
-      this.statusLabel = 'High Overview • Live';
+      if (this.preset === 'wide') this.statusLabel = 'Full Wide Cam';
+      else if (this.preset === 'manual') this.statusLabel = 'Manual Cam • Drag & Scroll';
+      else this.statusLabel = 'Auto Overview • Live';
     } else {
       this.statusLabel = 'Sandbox Setup';
     }
   }
 
   setPreset(preset) {
+    const prev = this.preset;
     this.preset = preset;
-    if (preset === 'wide') this.statusLabel = 'Wide Diorama Cam';
-    else if (preset === 'action') this.statusLabel = 'Action Overview Cam';
-    else if (preset === 'hero') this.statusLabel = 'Hero Close-Up Cam';
-    else if (preset === 'overhead') this.statusLabel = 'Tactical Overhead Cam';
-    else this.statusLabel = 'High Overview • Live';
+    if (preset === 'wide') {
+      this.statusLabel = 'Full Wide Cam';
+    } else if (preset === 'manual') {
+      if (prev !== 'manual') this.syncManualFromCurrent();
+      this.statusLabel = 'Manual • Drag to Move, Scroll to Zoom';
+    } else {
+      this.statusLabel = 'Auto Overview • Live';
+    }
+  }
+
+  /**
+   * Captures the current camera view cleanly into Manual spherical coordinates so switching feels seamless (zero jump!).
+   */
+  syncManualFromCurrent() {
+    this.manualTarget.copy(this.look);
+    const offset = new THREE.Vector3().subVectors(this.pos, this.look);
+    this.manualDist = THREE.MathUtils.clamp(offset.length(), 10, 88);
+    this.manualYaw = Math.atan2(offset.x, offset.z);
+    const horiz = Math.hypot(offset.x, offset.z) || 0.001;
+    this.manualPitch = THREE.MathUtils.clamp(Math.atan2(offset.y, horiz), 0.22, 1.38);
+  }
+
+  panManual(screenDx, screenDy) {
+    if (this.preset !== 'manual') this.setPreset('manual');
+    const panScale = this.manualDist * 0.0022;
+    const sinY = Math.sin(this.manualYaw);
+    const cosY = Math.cos(this.manualYaw);
+
+    // Move camera focus relative to current horizontal yaw
+    const rightX = cosY;
+    const rightZ = -sinY;
+    const fwdX = -sinY;
+    const fwdZ = -cosY;
+
+    this.manualTarget.x += (-screenDx * rightX + screenDy * fwdX) * panScale;
+    this.manualTarget.z += (-screenDx * rightZ + screenDy * fwdZ) * panScale;
+    this.manualTarget.x = THREE.MathUtils.clamp(this.manualTarget.x, -ARENA.HALF_W + 2, ARENA.HALF_W - 2);
+    this.manualTarget.z = THREE.MathUtils.clamp(this.manualTarget.z, -ARENA.HALF_D + 2, ARENA.HALF_D - 2);
+  }
+
+  orbitManual(screenDx, screenDy) {
+    if (this.preset !== 'manual') this.setPreset('manual');
+    this.manualYaw -= screenDx * 0.006;
+    this.manualPitch = THREE.MathUtils.clamp(this.manualPitch + screenDy * 0.005, 0.22, 1.38);
+  }
+
+  zoomManual(deltaY) {
+    if (this.preset !== 'manual') this.setPreset('manual');
+    const factor = 1 + THREE.MathUtils.clamp(deltaY * 0.0014, -0.25, 0.25);
+    this.manualDist = THREE.MathUtils.clamp(this.manualDist * factor, 10, 88);
   }
 
   update(dt, engine) {
@@ -52,11 +108,31 @@ export class CameraDirector {
       return;
     }
 
-    // Calm High-Level Battle Broadcast Mode
+    // --- MANUAL CAMERA (full user control, stays responsive even after victory!) ---
+    if (this.preset === 'manual') {
+      const horiz = Math.cos(this.manualPitch) * this.manualDist;
+      const vert = Math.sin(this.manualPitch) * this.manualDist;
+      this.desiredPos.set(
+        this.manualTarget.x + Math.sin(this.manualYaw) * horiz,
+        Math.max(2.5, this.manualTarget.y + vert),
+        this.manualTarget.z + Math.cos(this.manualYaw) * horiz
+      );
+      this.desiredLook.copy(this.manualTarget);
+      this.applySmoothing(dt, 10.0, engine.cameraShake * 0.1);
+      return;
+    }
+
     const tel = engine.getBroadcastTelemetry();
     this.driftTime += dt;
+    const gentleSwayX = Math.sin(this.driftTime * 0.18) * 5.2;
 
-    const gentleSwayX = Math.sin(this.driftTime * 0.18) * 5.8;
+    // --- FULL WIDE VIEW ---
+    if (this.preset === 'wide') {
+      this.desiredPos.set(gentleSwayX * 0.35, 48.0, 52.0);
+      this.desiredLook.set(0, 0.3, 1.0);
+      this.applySmoothing(dt, 2.2, engine.cameraShake * 0.1);
+      return;
+    }
 
     // Victory celebratory high view gently framed on survivors
     if (engine.finished) {
@@ -69,48 +145,7 @@ export class CameraDirector {
       return;
     }
 
-    if (this.preset === 'wide') {
-      this.desiredPos.set(gentleSwayX * 0.5, 45.0, 49.0);
-      this.desiredLook.set(0, 0.3, 1.2);
-      this.applySmoothing(dt, 2.0, engine.cameraShake * 0.12);
-      return;
-    }
-
-    if (this.preset === 'overhead') {
-      this.desiredPos.set(tel.center.x * 0.25, 58.0, tel.center.z * 0.25 + 6.0);
-      this.desiredLook.set(tel.center.x * 0.25, 0, tel.center.z * 0.25);
-      this.applySmoothing(dt, 2.4, engine.cameraShake * 0.08);
-      return;
-    }
-
-    if (this.preset === 'action') {
-      const fx = THREE.MathUtils.clamp(tel.hotspot.x, -22, 22);
-      const fz = THREE.MathUtils.clamp(tel.hotspot.z, -14, 14);
-      this.desiredPos.set(fx + gentleSwayX * 0.75, 21.0, fz + 23.0);
-      this.desiredLook.set(fx, 0.8, fz);
-      this.applySmoothing(dt, 1.9, engine.cameraShake * 0.18);
-      return;
-    }
-
-    if (this.preset === 'hero') {
-      const targetX = tel.hero ? tel.hero.x : tel.hotspot.x;
-      const targetZ = tel.hero ? tel.hero.z : tel.hotspot.z;
-      const targetH = tel.hero ? tel.hero.def.height * 0.55 : 1.0;
-      const floor = getTerrainHeight(
-        THREE.MathUtils.clamp(targetX, -35, 35),
-        THREE.MathUtils.clamp(targetZ, -23, 23)
-      );
-      this.desiredPos.set(
-        THREE.MathUtils.clamp(targetX + gentleSwayX * 0.8, -38, 38),
-        Math.max(floor + 10.0, 12.0),
-        THREE.MathUtils.clamp(targetZ + 16.5, -24, 38)
-      );
-      this.desiredLook.set(targetX, floor + targetH, targetZ);
-      this.applySmoothing(dt, 2.2, engine.cameraShake * 0.22);
-      return;
-    }
-
-    // --- DEFAULT AUTO: CALM HIGH-LEVEL OVERVIEW THAT FRAMES THE EXPANDED PLAINS ---
+    // --- AUTO OVERVIEW ---
     const focusX = THREE.MathUtils.clamp(tel.center.x * 0.55 + tel.hotspot.x * 0.45, -18, 18);
     const focusZ = THREE.MathUtils.clamp(tel.center.z * 0.55 + tel.hotspot.z * 0.45, -12, 12);
 
@@ -122,9 +157,9 @@ export class CameraDirector {
     this.desiredLook.set(focusX, 0.5, focusZ);
 
     if (tel.drama && engine.elapsed - tel.drama.time < 3.0) {
-      this.statusLabel = `Overview • ${tel.drama.label}`;
+      this.statusLabel = `Auto • ${tel.drama.label}`;
     } else {
-      this.statusLabel = 'High Overview • Live';
+      this.statusLabel = 'Auto Overview • Live';
     }
 
     this.applySmoothing(dt, 1.5, engine.cameraShake * 0.14);

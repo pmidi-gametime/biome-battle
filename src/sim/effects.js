@@ -224,6 +224,51 @@ export class SoundSynth {
     osc.stop(t + 0.095);
   }
 
+  playBow() {
+    if (!this.canPlay('bow', 85)) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(320, t);
+    osc.frequency.exponentialRampToValueAtTime(680, t + 0.06);
+    gain.gain.setValueAtTime(0.055, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.085);
+  }
+
+  playPlasma() {
+    if (!this.canPlay('plasma', 75)) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(940, t);
+    osc.frequency.exponentialRampToValueAtTime(210, t + 0.09);
+    gain.gain.setValueAtTime(0.06, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.105);
+  }
+
+  playMagicCast() {
+    if (!this.canPlay('magic', 140)) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(420, t);
+    osc.frequency.exponentialRampToValueAtTime(880, t + 0.14);
+    gain.gain.setValueAtTime(0.07, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.17);
+  }
+
   playVictoryFanfare() {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
     const t = this.ctx.currentTime;
@@ -357,13 +402,40 @@ export class EffectsManager {
   }
 
   /**
-   * Launches an arcing 3D projectile (Tank HE Shell or Cyclops Boulder) with impact callback.
+   * Launches an arcing 3D projectile (Tank Shell, Cyclops Boulder, Elf Arrow, Roman Spear, or Mage Arcane Orb).
    */
   spawnProjectile({ kind, sx, sy, sz, tx, tz, flightTime, arcHeight, onImpact }) {
     let mesh;
+    let alignToVelocity = false;
+
     if (kind === 'boulder') {
       mesh = new THREE.Mesh(GEO_SPHERE, basicMat(0x8e887f));
       mesh.scale.set(0.52, 0.44, 0.48);
+    } else if (kind === 'arrow') {
+      mesh = new THREE.Group();
+      const shaft = new THREE.Mesh(GEO_TRACER, basicMat(0xb88248));
+      shaft.scale.set(0.85, 0.85, 0.85);
+      const fletch = new THREE.Mesh(GEO_SPHERE, basicMat(0xfff7d6));
+      fletch.scale.set(0.06, 0.06, 0.14);
+      fletch.position.z = -0.36;
+      mesh.add(shaft, fletch);
+      alignToVelocity = true;
+    } else if (kind === 'spear') {
+      mesh = new THREE.Group();
+      const shaft = new THREE.Mesh(GEO_TRACER, basicMat(0x8c5a34));
+      shaft.scale.set(1.2, 1.2, 1.45);
+      const tip = new THREE.Mesh(GEO_SPHERE, basicMat(0xe2e8f0));
+      tip.scale.set(0.075, 0.075, 0.24);
+      tip.position.z = 0.72;
+      mesh.add(shaft, tip);
+      alignToVelocity = true;
+    } else if (kind === 'magic') {
+      mesh = new THREE.Group();
+      const core = new THREE.Mesh(GEO_SPHERE, basicMat(0x8cfaff));
+      core.scale.setScalar(0.26);
+      const halo = new THREE.Mesh(GEO_SPHERE, basicMat(0xa855f7, 0.62, true));
+      halo.scale.setScalar(0.42);
+      mesh.add(core, halo);
     } else {
       // Glowing bright Tank HE shell with fiery core!
       mesh = new THREE.Group();
@@ -379,18 +451,57 @@ export class EffectsManager {
     this.projectiles.push({
       kind,
       mesh,
+      alignToVelocity,
       sx,
       sy,
       sz,
       tx,
-      ty: getTerrainHeight(tx, tz) + 0.25,
+      ty: getTerrainHeight(tx, tz) + 0.45,
       tz,
       t: 0,
-      duration: Math.max(0.24, flightTime),
+      duration: Math.max(0.2, flightTime),
       arcHeight,
       trailTimer: 0,
       onImpact,
     });
+  }
+
+  spawnArcaneExplosion(x, z, radius = 3.4) {
+    const y = getTerrainHeight(x, z) + 0.4;
+    this.spawnRingPulse(x, z, 0xb86bff, radius * 1.12);
+    this.spawnRingPulse(x, z, 0x6bf7ff, radius * 0.78);
+    const palette = [0x6bf7ff, 0xc066ff, 0xff6bd6, 0xffe46b];
+    for (let i = 0; i < 22; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 2.4 + Math.random() * 5.6;
+      this.spawnParticle(
+        x + (Math.random() - 0.5) * 0.5,
+        y,
+        z + (Math.random() - 0.5) * 0.5,
+        Math.cos(ang) * spd,
+        3.0 + Math.random() * 4.4,
+        Math.sin(ang) * spd,
+        palette[i % palette.length],
+        0.18 + Math.random() * 0.16,
+        0.5 + Math.random() * 0.32,
+        6,
+        false
+      );
+    }
+    this.sound.playExplosion();
+  }
+
+  spawnPlasmaBeam(x1, y1, z1, x2, y2, z2) {
+    const start = new THREE.Vector3(x1, y1, z1);
+    const end = new THREE.Vector3(x2, y2, z2);
+    const dist = start.distanceTo(end);
+    const mesh = new THREE.Mesh(GEO_TRACER, basicMat(0xff2e6e));
+    mesh.position.copy(start).lerp(end, 0.5);
+    mesh.scale.set(2.1, 2.1, Math.max(0.2, dist));
+    mesh.lookAt(end);
+    this.group.add(mesh);
+    this.tracers.push({ mesh, life: 0.12, maxLife: 0.12 });
+    this.sound.playPlasma();
   }
 
   spawnFlameJet(sx, sy, sz, dirX, dirZ) {
@@ -728,13 +839,26 @@ export class EffectsManager {
       const pz = THREE.MathUtils.lerp(pr.sz, pr.tz, u);
       const baseY = THREE.MathUtils.lerp(pr.sy, pr.ty, u);
       const arc = 4 * u * (1 - u) * pr.arcHeight;
+      const prevX = pr.mesh.position.x;
+      const prevY = pr.mesh.position.y;
+      const prevZ = pr.mesh.position.z;
       pr.mesh.position.set(px, baseY + arc, pz);
-      pr.mesh.rotation.x += dt * 7;
-      pr.mesh.rotation.z += dt * 5;
+      if (pr.alignToVelocity) {
+        if (Math.hypot(px - prevX, baseY + arc - prevY, pz - prevZ) > 0.001) {
+          pr.mesh.lookAt(px + (px - prevX), baseY + arc + (baseY + arc - prevY), pz + (pz - prevZ));
+        }
+      } else {
+        pr.mesh.rotation.x += dt * 7;
+        pr.mesh.rotation.z += dt * 5;
+      }
 
       pr.trailTimer -= dt;
-      if (pr.trailTimer <= 0) {
+      if (pr.trailTimer <= 0 && pr.kind !== 'arrow' && pr.kind !== 'spear') {
         pr.trailTimer = 0.035;
+        const trailCol =
+          pr.kind === 'boulder' ? 0xd9ccb4 :
+          pr.kind === 'magic' ? (Math.random() > 0.5 ? 0x6bf7ff : 0xc066ff) :
+          (Math.random() > 0.4 ? 0xff9a26 : 0x5c5856);
         this.spawnParticle(
           px,
           baseY + arc,
@@ -742,8 +866,8 @@ export class EffectsManager {
           0,
           0.6,
           0,
-          pr.kind === 'boulder' ? 0xd9ccb4 : (Math.random() > 0.4 ? 0xff9a26 : 0x5c5856),
-          pr.kind === 'boulder' ? 0.12 : 0.18,
+          trailCol,
+          pr.kind === 'boulder' ? 0.12 : 0.17,
           0.32,
           0,
           false

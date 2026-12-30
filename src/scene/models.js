@@ -354,6 +354,114 @@ export function createUnitModel(type, teamId) {
     parts.head = head;
     parts.legs = [legL, legR];
     parts.arms = arms;
+  } else if (type === 'bush_baby') {
+    const base = makeBaseRing(0.38, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const furMat = toyMat(0x9e958d, 0.64, 0.02);
+    const bellyMat = toyMat(0xded6cc, 0.66, 0.02);
+    const earInnerMat = toyMat(0xe8a5b2, 0.56, 0.02);
+    const irisMat = toyMat(0xd98a36, 0.18, 0.08);
+    const pupilMat = toyMat(0x111216, 0.1, 0.12);
+    const shineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+    // Plump upright crouching body
+    const torso = new THREE.Mesh(GEO.sphere, furMat);
+    torso.scale.set(0.22, 0.25, 0.22);
+    torso.position.set(0, 0.3, 0);
+    body.add(torso);
+
+    const belly = new THREE.Mesh(GEO.sphereLow, bellyMat);
+    belly.scale.set(0.15, 0.19, 0.12);
+    belly.position.set(0, 0.28, 0.13);
+    body.add(belly);
+
+    // Team scarf/collar
+    const scarf = new THREE.Mesh(GEO.torus, teamMat);
+    scarf.rotation.x = Math.PI / 2;
+    scarf.scale.set(0.17, 0.17, 0.18);
+    scarf.position.set(0, 0.45, 0.02);
+    body.add(scarf);
+
+    // Springy hind feet & tiny cute paws
+    const legs = [];
+    for (const side of [-1, 1]) {
+      const foot = new THREE.Mesh(GEO.capsule, furMat);
+      foot.rotation.x = Math.PI / 2;
+      foot.scale.set(0.08, 0.18, 0.08);
+      foot.position.set(side * 0.13, 0.1, 0.08);
+      body.add(foot);
+      legs.push(foot);
+
+      const paw = new THREE.Mesh(GEO.sphereLow, bellyMat);
+      paw.scale.set(0.06, 0.06, 0.08);
+      paw.position.set(side * 0.15, 0.35, 0.18);
+      body.add(paw);
+    }
+
+    // Iconic Giant-Eyed Big-Eared Bush Baby Head!
+    const head = new THREE.Group();
+    head.position.set(0, 0.56, 0.06);
+    body.add(head);
+
+    const skull = new THREE.Mesh(GEO.sphere, furMat);
+    skull.scale.set(0.22, 0.2, 0.2);
+    head.add(skull);
+
+    const nose = new THREE.Mesh(GEO.sphereLow, earInnerMat);
+    nose.scale.set(0.045, 0.035, 0.04);
+    nose.position.set(0, -0.02, 0.2);
+    head.add(nose);
+
+    for (const side of [-1, 1]) {
+      // Oversized perky bush baby ears
+      const ear = new THREE.Mesh(GEO.sphere, furMat);
+      ear.scale.set(0.12, 0.18, 0.05);
+      ear.position.set(side * 0.22, 0.14, -0.02);
+      ear.rotation.z = side * -0.42;
+      head.add(ear);
+
+      const earIn = new THREE.Mesh(GEO.sphereLow, earInnerMat);
+      earIn.scale.set(0.08, 0.12, 0.03);
+      earIn.position.set(side * 0.22, 0.13, 0.01);
+      earIn.rotation.z = side * -0.42;
+      head.add(earIn);
+
+      // HUGE adorable round bush baby eyes + pupil + highlight!
+      const iris = new THREE.Mesh(GEO.sphere, irisMat);
+      iris.scale.set(0.09, 0.095, 0.06);
+      iris.position.set(side * 0.095, 0.03, 0.16);
+      head.add(iris);
+
+      const pupil = new THREE.Mesh(GEO.sphereLow, pupilMat);
+      pupil.scale.set(0.065, 0.07, 0.05);
+      pupil.position.set(side * 0.095, 0.03, 0.19);
+      head.add(pupil);
+
+      const shine = new THREE.Mesh(GEO.sphereLow, shineMat);
+      shine.scale.setScalar(0.022);
+      shine.position.set(side * 0.075, 0.055, 0.23);
+      shine.userData.noShadow = true;
+      head.add(shine);
+    }
+
+    // Long fluffy bushy tail!
+    const tail = new THREE.Group();
+    tail.position.set(0, 0.25, -0.2);
+    body.add(tail);
+    const tailBase = new THREE.Mesh(GEO.capsule, furMat);
+    tailBase.scale.set(0.13, 0.45, 0.13);
+    tailBase.position.set(0, 0.18, -0.22);
+    tailBase.rotation.x = -0.68;
+    const tailTip = new THREE.Mesh(GEO.sphere, bellyMat);
+    tailTip.scale.set(0.11, 0.11, 0.13);
+    tailTip.position.set(0, 0.36, -0.42);
+    tail.add(tailBase, tailTip);
+
+    parts.head = head;
+    parts.legs = legs;
+    parts.tail = tail;
   } else if (type === 'roman') {
     const base = makeBaseRing(0.5, teamId);
     root.add(base);
@@ -432,6 +540,84 @@ export function createUnitModel(type, teamId) {
     parts.legs = [legL, legR];
     parts.shield = shieldGroup;
     parts.sword = swordGroup;
+  } else if (type === 'roman_spearman') {
+    const base = makeBaseRing(0.48, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const bronzeMat = toyMat(0xd4a45a, 0.32, 0.45);
+    const ironMat = toyMat(0xc8cdd6, 0.28, 0.55);
+    const woodMat = toyMat(0x8c5a34, 0.72, 0.02);
+    const skinMat = toyMat(0xf0c29c, 0.54, 0.0);
+
+    const legL = new THREE.Mesh(GEO.capsule, skinMat);
+    legL.scale.set(0.22, 0.32, 0.22);
+    legL.position.set(-0.14, 0.3, 0);
+    const legR = legL.clone();
+    legR.position.x = 0.14;
+    body.add(legL, legR);
+
+    const skirt = new THREE.Mesh(GEO.cyl, teamMat);
+    skirt.scale.set(0.26, 0.32, 0.23);
+    skirt.position.y = 0.55;
+    body.add(skirt);
+
+    const torso = new THREE.Mesh(GEO.capsule, bronzeMat);
+    torso.scale.set(0.48, 0.42, 0.36);
+    torso.position.y = 0.86;
+    body.add(torso);
+
+    const head = new THREE.Group();
+    head.position.set(0, 1.28, 0);
+    body.add(head);
+
+    const face = new THREE.Mesh(GEO.sphere, skinMat);
+    face.scale.set(0.2, 0.21, 0.2);
+    head.add(face);
+
+    const helm = new THREE.Mesh(GEO.sphere, bronzeMat);
+    helm.scale.set(0.24, 0.22, 0.24);
+    helm.position.y = 0.06;
+    head.add(helm);
+
+    const crest = new THREE.Mesh(GEO.cone, teamMat);
+    crest.scale.set(0.11, 0.34, 0.24);
+    crest.position.set(0, 0.3, -0.02);
+    head.add(crest);
+
+    // Round bronze-rimmed Roman parma buckler shield
+    const shield = new THREE.Mesh(GEO.cyl, teamMat);
+    shield.rotation.x = Math.PI / 2;
+    shield.scale.set(0.32, 0.07, 0.32);
+    shield.position.set(-0.34, 0.84, 0.18);
+    body.add(shield);
+
+    const shieldRim = new THREE.Mesh(GEO.torus, bronzeMat);
+    shieldRim.scale.set(0.32, 0.32, 0.18);
+    shieldRim.position.set(-0.34, 0.84, 0.2);
+    body.add(shieldRim);
+
+    // Articulated Spear-Throwing Arm + Long Roman Pilum!
+    const spearArm = new THREE.Group();
+    spearArm.position.set(0.34, 1.04, 0.06);
+    body.add(spearArm);
+
+    const spear = new THREE.Group();
+    const shaft = new THREE.Mesh(GEO.cyl, woodMat);
+    shaft.rotation.x = Math.PI / 2;
+    shaft.scale.set(0.032, 1.45, 0.032);
+    shaft.position.z = 0.25;
+    const tip = new THREE.Mesh(GEO.cone, ironMat);
+    tip.rotation.x = Math.PI / 2;
+    tip.scale.set(0.065, 0.36, 0.065);
+    tip.position.z = 1.12;
+    spear.add(shaft, tip);
+    spearArm.add(spear);
+
+    parts.head = head;
+    parts.legs = [legL, legR];
+    parts.spearArm = spearArm;
+    parts.spear = spear;
   } else if (type === 'soldier') {
     const base = makeBaseRing(0.46, teamId);
     root.add(base);
@@ -686,6 +872,111 @@ export function createUnitModel(type, teamId) {
 
     parts.turret = turret;
     parts.barrelGroup = barrelGroup;
+    parts.muzzleFlash = muzzleFlash;
+  } else if (type === 'terminator') {
+    const base = makeBaseRing(0.66, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const chromeMat = toyMat(0xcbd3de, 0.22, 0.75);
+    const darkSteelMat = toyMat(0x464e5a, 0.34, 0.65);
+    const redEyeMat = new THREE.MeshBasicMaterial({ color: 0xff192c });
+    const coreMat = new THREE.MeshBasicMaterial({ color: team.colorInt });
+
+    // Heavy hydraulic chrome legs
+    const legL = new THREE.Mesh(GEO.capsule, darkSteelMat);
+    legL.scale.set(0.28, 0.44, 0.28);
+    legL.position.set(-0.2, 0.38, 0);
+    const legR = legL.clone();
+    legR.position.x = 0.2;
+    body.add(legL, legR);
+
+    for (const side of [-0.2, 0.2]) {
+      const knee = new THREE.Mesh(GEO.sphereLow, chromeMat);
+      knee.scale.set(0.14, 0.14, 0.14);
+      knee.position.set(side, 0.38, 0.08);
+      body.add(knee);
+    }
+
+    // Armored Endoskeleton Ribcage & Glowing Power Core
+    const torso = new THREE.Mesh(GEO.box, chromeMat);
+    torso.scale.set(0.68, 0.62, 0.42);
+    torso.position.y = 0.96;
+    body.add(torso);
+
+    const core = new THREE.Mesh(GEO.sphereLow, coreMat);
+    core.scale.set(0.16, 0.16, 0.08);
+    core.position.set(0, 0.98, 0.22);
+    core.userData.noShadow = true;
+    body.add(core);
+
+    for (const side of [-1, 1]) {
+      const pauldron = new THREE.Mesh(GEO.sphere, chromeMat);
+      pauldron.scale.set(0.22, 0.2, 0.24);
+      pauldron.position.set(side * 0.42, 1.18, 0);
+      body.add(pauldron);
+
+      const stripe = new THREE.Mesh(GEO.box, teamMat);
+      stripe.scale.set(0.12, 0.06, 0.26);
+      stripe.position.set(side * 0.42, 1.32, 0);
+      body.add(stripe);
+    }
+
+    // Menacing Chrome Terminator Skull + Glowing Red Eyes!
+    const head = new THREE.Group();
+    head.position.set(0, 1.48, 0.02);
+    body.add(head);
+
+    const skull = new THREE.Mesh(GEO.sphere, chromeMat);
+    skull.scale.set(0.24, 0.27, 0.24);
+    head.add(skull);
+
+    const jaw = new THREE.Mesh(GEO.box, darkSteelMat);
+    jaw.scale.set(0.26, 0.12, 0.22);
+    jaw.position.set(0, -0.14, 0.06);
+    head.add(jaw);
+
+    for (const side of [-1, 1]) {
+      const eye = new THREE.Mesh(GEO.sphereLow, redEyeMat);
+      eye.scale.set(0.055, 0.04, 0.045);
+      eye.position.set(side * 0.09, 0.03, 0.21);
+      eye.userData.noShadow = true;
+      head.add(eye);
+    }
+
+    // Heavy Futuristic Plasma Blaster Arm
+    const weapon = new THREE.Group();
+    weapon.position.set(0.42, 0.96, 0.18);
+    body.add(weapon);
+
+    const gunBody = new THREE.Mesh(GEO.box, darkSteelMat);
+    gunBody.scale.set(0.16, 0.2, 0.72);
+    gunBody.position.z = 0.28;
+    weapon.add(gunBody);
+
+    const plasmaRail = new THREE.Mesh(GEO.box, redEyeMat);
+    plasmaRail.scale.set(0.06, 0.06, 0.62);
+    plasmaRail.position.set(0, 0.08, 0.34);
+    plasmaRail.userData.noShadow = true;
+    weapon.add(plasmaRail);
+
+    const muzzleFlash = new THREE.Mesh(GEO.sphereLow, new THREE.MeshBasicMaterial({ color: 0xff3b7d }));
+    muzzleFlash.scale.set(0.22, 0.22, 0.3);
+    muzzleFlash.position.set(0, 0.02, 0.76);
+    muzzleFlash.visible = false;
+    muzzleFlash.userData.noShadow = true;
+    weapon.add(muzzleFlash);
+
+    const leftArm = new THREE.Mesh(GEO.capsule, chromeMat);
+    leftArm.scale.set(0.22, 0.44, 0.22);
+    leftArm.position.set(-0.44, 0.88, 0.1);
+    leftArm.rotation.x = 0.35;
+    body.add(leftArm);
+
+    parts.head = head;
+    parts.legs = [legL, legR];
+    parts.weapon = weapon;
+    parts.leftArm = leftArm;
     parts.muzzleFlash = muzzleFlash;
   } else if (type === 'unicorn') {
     const base = makeBaseRing(0.76, teamId);
@@ -1061,6 +1352,173 @@ export function createUnitModel(type, teamId) {
     parts.clubArm = clubArm;
     parts.throwArm = throwArm;
     parts.handBoulder = handBoulder;
+  } else if (type === 'elf_archer') {
+    const base = makeBaseRing(0.46, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const tunicMat = toyMat(0x2f7d46, 0.58, 0.02);
+    const cloakMat = toyMat(0x215c33, 0.65, 0.02);
+    const skinMat = toyMat(0xfae0c8, 0.5, 0.0);
+    const hairMat = toyMat(0xf5d469, 0.45, 0.04);
+    const woodMat = toyMat(0x9e693b, 0.6, 0.04);
+    const leatherMat = toyMat(0x6e4427, 0.72, 0.02);
+
+    const legL = new THREE.Mesh(GEO.capsule, leatherMat);
+    legL.scale.set(0.2, 0.34, 0.2);
+    legL.position.set(-0.12, 0.3, 0);
+    const legR = legL.clone();
+    legR.position.x = 0.12;
+    body.add(legL, legR);
+
+    const torso = new THREE.Mesh(GEO.capsule, tunicMat);
+    torso.scale.set(0.44, 0.46, 0.34);
+    torso.position.y = 0.8;
+    body.add(torso);
+
+    // Team sash & flowing elven cloak
+    const sash = new THREE.Mesh(GEO.torus, teamMat);
+    sash.rotation.x = Math.PI / 2;
+    sash.scale.set(0.24, 0.22, 0.24);
+    sash.position.y = 0.68;
+    body.add(sash);
+
+    const cloak = new THREE.Mesh(GEO.cone, cloakMat);
+    cloak.scale.set(0.38, 0.86, 0.24);
+    cloak.position.set(0, 0.72, -0.18);
+    cloak.rotation.x = 0.16;
+    body.add(cloak);
+
+    // Quiver of arrows on back
+    const quiver = new THREE.Mesh(GEO.cyl, leatherMat);
+    quiver.scale.set(0.08, 0.42, 0.08);
+    quiver.position.set(-0.14, 0.96, -0.22);
+    quiver.rotation.z = 0.32;
+    body.add(quiver);
+
+    // Head + Blonde Hair + Pointed Elf Ears!
+    const head = new THREE.Group();
+    head.position.set(0, 1.24, 0);
+    body.add(head);
+
+    const face = new THREE.Mesh(GEO.sphere, skinMat);
+    face.scale.set(0.19, 0.21, 0.19);
+    head.add(face);
+
+    const hair = new THREE.Mesh(GEO.sphere, hairMat);
+    hair.scale.set(0.22, 0.2, 0.22);
+    hair.position.set(0, 0.06, -0.03);
+    head.add(hair);
+
+    const circlet = new THREE.Mesh(GEO.torus, teamMat);
+    circlet.rotation.x = Math.PI / 2;
+    circlet.scale.set(0.21, 0.21, 0.16);
+    circlet.position.y = 0.09;
+    head.add(circlet);
+
+    for (const side of [-1, 1]) {
+      const elfEar = new THREE.Mesh(GEO.cone, skinMat);
+      elfEar.scale.set(0.04, 0.16, 0.04);
+      elfEar.position.set(side * 0.22, 0.02, -0.01);
+      elfEar.rotation.z = side * -1.15;
+      head.add(elfEar);
+    }
+
+    // Graceful Curved Wooden Longbow!
+    const bowGroup = new THREE.Group();
+    bowGroup.position.set(0.24, 0.88, 0.3);
+    body.add(bowGroup);
+
+    const bowArc = new THREE.Mesh(GEO.torus, woodMat);
+    bowArc.scale.set(0.42, 0.56, 0.22);
+    bowArc.rotation.y = Math.PI / 2;
+    bowArc.position.z = -0.1;
+    // Clip visual look with a bowstring cylinder
+    const bowString = new THREE.Mesh(GEO.cyl, toyMat(0xf5f5f5, 0.5));
+    bowString.scale.set(0.012, 0.96, 0.012);
+    bowString.position.z = -0.22;
+    bowGroup.add(bowArc, bowString);
+
+    parts.head = head;
+    parts.legs = [legL, legR];
+    parts.bow = bowGroup;
+  } else if (type === 'mage') {
+    const base = makeBaseRing(0.5, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const robeMat = toyMat(0x4b338c, 0.62, 0.04);
+    const hatMat = toyMat(0x3a2473, 0.62, 0.04);
+    const goldMat = toyMat(0xffd24c, 0.25, 0.5);
+    const skinMat = toyMat(0xf5d4b8, 0.54, 0.0);
+    const beardMat = toyMat(0xf4f6fa, 0.65, 0.0);
+    const woodMat = toyMat(0x7a4e2c, 0.72, 0.02);
+    const orbMat = new THREE.MeshBasicMaterial({ color: 0x6bf7ff });
+
+    // Flowing conical wizard robe
+    const robe = new THREE.Mesh(GEO.cone, robeMat);
+    robe.scale.set(0.42, 1.06, 0.42);
+    robe.position.y = 0.56;
+    body.add(robe);
+
+    const belt = new THREE.Mesh(GEO.torus, teamMat);
+    belt.rotation.x = Math.PI / 2;
+    belt.scale.set(0.27, 0.27, 0.22);
+    belt.position.y = 0.66;
+    body.add(belt);
+
+    // Head + Flowing White Beard + Iconic Pointed Wizard Hat!
+    const head = new THREE.Group();
+    head.position.set(0, 1.18, 0);
+    body.add(head);
+
+    const face = new THREE.Mesh(GEO.sphere, skinMat);
+    face.scale.set(0.2, 0.2, 0.2);
+    head.add(face);
+
+    const beard = new THREE.Mesh(GEO.cone, beardMat);
+    beard.rotation.x = Math.PI;
+    beard.scale.set(0.16, 0.34, 0.14);
+    beard.position.set(0, -0.2, 0.14);
+    head.add(beard);
+
+    const hatBrim = new THREE.Mesh(GEO.cyl, hatMat);
+    hatBrim.scale.set(0.38, 0.045, 0.38);
+    hatBrim.position.y = 0.14;
+    head.add(hatBrim);
+
+    const hatBand = new THREE.Mesh(GEO.torus, teamMat);
+    hatBand.rotation.x = Math.PI / 2;
+    hatBand.scale.set(0.22, 0.22, 0.18);
+    hatBand.position.y = 0.19;
+    head.add(hatBand);
+
+    const hatTip = new THREE.Mesh(GEO.cone, hatMat);
+    hatTip.scale.set(0.22, 0.64, 0.22);
+    hatTip.position.set(0, 0.46, -0.04);
+    hatTip.rotation.x = -0.18;
+    head.add(hatTip);
+
+    // Arcane Wizard Staff + Glowing Pulsing Crystal Orb!
+    const staffGroup = new THREE.Group();
+    staffGroup.position.set(0.36, 0.85, 0.14);
+    body.add(staffGroup);
+
+    const staffPole = new THREE.Mesh(GEO.cyl, woodMat);
+    staffPole.scale.set(0.042, 1.55, 0.042);
+    staffPole.position.y = 0.05;
+    const orbRing = new THREE.Mesh(GEO.torus, goldMat);
+    orbRing.scale.set(0.17, 0.17, 0.14);
+    orbRing.position.y = 0.88;
+    const orb = new THREE.Mesh(GEO.sphereLow, orbMat);
+    orb.scale.setScalar(0.13);
+    orb.position.y = 0.88;
+    orb.userData.noShadow = true;
+    staffGroup.add(staffPole, orbRing, orb);
+
+    parts.head = head;
+    parts.staff = staffGroup;
+    parts.orb = orb;
   }
 
   // Green Zombie infection aura ring

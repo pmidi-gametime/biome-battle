@@ -954,6 +954,93 @@ export class BattleEngine {
     const targetRadius = targetIsNest ? target.radius : target.def.radius;
     const effectiveRange = u.def.attackRange + targetRadius * 0.85;
 
+    // --- RANGED SNIPER: ELF ARCHER ---
+    if (u.type === 'elf_archer') {
+      if (!targetIsNest && dist < u.def.kiteRange) {
+        u.x -= nx * u.def.speed * 0.8 * dt;
+        u.z -= nz * u.def.speed * 0.8 * dt;
+        u.walkPhase += dt * 11;
+      } else if (dist > effectiveRange * 0.92) {
+        u.x += nx * u.def.speed * dt;
+        u.z += nz * u.def.speed * dt;
+        u.walkPhase += dt * 11;
+      }
+      if (dist <= effectiveRange && u.attackTimer <= 0) {
+        this.fireElfArrow(u, target, targetIsNest);
+        this.hotspots.push({ x: target.x, z: target.z, weight: 1.3 });
+      }
+      return;
+    }
+
+    // --- RANGED EXPLOSIVE CASTER: MAGE ---
+    if (u.type === 'mage') {
+      if (!targetIsNest && dist < u.def.kiteRange) {
+        u.x -= nx * u.def.speed * 0.72 * dt;
+        u.z -= nz * u.def.speed * 0.72 * dt;
+        u.walkPhase += dt * 8;
+      } else if (dist > effectiveRange * 0.9) {
+        u.x += nx * u.def.speed * dt;
+        u.z += nz * u.def.speed * dt;
+        u.walkPhase += dt * 8.5;
+      }
+      if (dist <= effectiveRange && u.attackTimer <= 0) {
+        this.castMageOrb(u, target, targetIsNest);
+        this.hotspots.push({ x: target.x, z: target.z, weight: 2.5 });
+      }
+      return;
+    }
+
+    // --- HYBRID SKIRMISHER: ROMAN SPEARMAN (Throws Spears + Melee Thrust) ---
+    if (u.type === 'roman_spearman') {
+      const meleeDist = u.def.meleeRange + targetRadius * 0.85;
+      if (dist <= meleeDist) {
+        this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 1.3 });
+        if (u.attackTimer <= 0) {
+          u.attackTimer = u.def.meleeCooldown;
+          u.attackAnim = 1.0;
+          if (targetIsNest) this.damageNest(target, u.def.damage * 1.1, u);
+          else {
+            const mult = u.def.multipliers[target.type] || 1;
+            this.damageUnit(target, u.def.damage * mult, u, nx, nz, u.def.knockback);
+          }
+        }
+        return;
+      }
+      if (dist > effectiveRange * 0.88) {
+        u.x += nx * u.def.speed * dt;
+        u.z += nz * u.def.speed * dt;
+        u.walkPhase += dt * 10;
+      }
+      if (dist <= effectiveRange && u.attackTimer <= 0) {
+        this.throwRomanSpear(u, target, targetIsNest);
+        this.hotspots.push({ x: target.x, z: target.z, weight: 1.4 });
+      }
+      return;
+    }
+
+    // --- RELENTLESS CYBERNETIC JUGGERNAUT: AI MURDERBOT (TERMINATOR) ---
+    if (u.type === 'terminator') {
+      const meleeDist = u.def.meleeRange + targetRadius * 0.85;
+      if (dist > meleeDist * 0.95) {
+        u.x += nx * u.def.speed * dt;
+        u.z += nz * u.def.speed * dt;
+        u.walkPhase += dt * 8.5;
+      }
+      if (dist <= meleeDist && u.attackTimer <= 0) {
+        u.attackTimer = u.def.attackCooldown;
+        u.attackAnim = 1.0;
+        if (targetIsNest) this.damageNest(target, u.def.meleeDamage * 1.2, u);
+        else {
+          const mult = u.def.multipliers[target.type] || 1;
+          this.damageUnit(target, u.def.meleeDamage * mult, u, nx, nz, u.def.knockback * 1.6, { isExplosive: true });
+        }
+      } else if (dist <= effectiveRange && u.attackTimer <= 0) {
+        this.fireTerminatorPlasma(u, target, targetIsNest);
+        this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 2.2 });
+      }
+      return;
+    }
+
     // --- RANGED: MODERN SOLDIER ---
     if (u.type === 'soldier') {
       if (!targetIsNest && dist < u.def.kiteRange) {
@@ -1067,6 +1154,11 @@ export class BattleEngine {
         }
       } else if (u.type === 'cat' && u.corneredFuryTimer > 0) {
         moveSpeed *= 1.25;
+      } else if (u.type === 'bush_baby' && dist <= u.def.pounceRange && u.attackTimer <= 0.15) {
+        // Spring-loaded bush baby pounce boost right onto prey!
+        u.vx += nx * 10.5;
+        u.vz += nz * 10.5;
+        u.attackAnim = 0.85;
       }
       u.x += nx * moveSpeed * dt;
       u.z += nz * moveSpeed * dt;
@@ -1090,6 +1182,167 @@ export class BattleEngine {
         this.performMeleeAttack(u, target, targetIsNest, allies, enemyUnits, enemyNests, nx, nz);
       }
     }
+  }
+
+  fireElfArrow(u, target, targetIsNest) {
+    u.attackTimer = u.def.attackCooldown;
+    u.attackAnim = 1.0;
+    const sx = u.x + Math.sin(u.facing) * 0.5;
+    const sz = u.z + Math.cos(u.facing) * 0.5;
+    const sy = getTerrainHeight(u.x, u.z) + 1.05;
+    const tx = targetIsNest ? target.x : target.x + (target.vx || 0) * 0.2;
+    const tz = targetIsNest ? target.z : target.z + (target.vz || 0) * 0.2;
+    const dist = Math.hypot(tx - sx, tz - sz);
+    const targetId = target.id;
+
+    this.effects.sound.playBow();
+    this.effects.spawnProjectile({
+      kind: 'arrow',
+      sx,
+      sy,
+      sz,
+      tx,
+      tz,
+      flightTime: THREE.MathUtils.clamp(dist / 28, 0.18, 0.72),
+      arcHeight: Math.min(3.4, 0.5 + dist * 0.14),
+      onImpact: (ix, iz) => {
+        if (targetIsNest) {
+          const n = this.nests.find((item) => item.id === targetId && item.alive);
+          if (n) this.damageNest(n, u.def.damage * 0.9, u);
+        } else {
+          const tgt = this.units.find((e) => e.id === targetId && e.alive);
+          if (tgt) {
+            const mult = u.def.multipliers[tgt.type] || 1;
+            const dx = tgt.x - sx;
+            const dz = tgt.z - sz;
+            const d = Math.hypot(dx, dz) || 1;
+            this.damageUnit(tgt, u.def.damage * mult, u, dx / d, dz / d, u.def.knockback);
+          }
+        }
+        this.effects.spawnHitPuff(ix, getTerrainHeight(ix, iz) + 0.5, iz, 0xfff0c4, 3);
+      },
+    });
+  }
+
+  throwRomanSpear(u, target, targetIsNest) {
+    u.attackTimer = u.def.attackCooldown;
+    u.throwAnim = 1.0;
+    const sx = u.x + Math.sin(u.facing) * 0.55;
+    const sz = u.z + Math.cos(u.facing) * 0.55;
+    const sy = getTerrainHeight(u.x, u.z) + 1.25;
+    const tx = targetIsNest ? target.x : target.x + (target.vx || 0) * 0.22;
+    const tz = targetIsNest ? target.z : target.z + (target.vz || 0) * 0.22;
+    const dist = Math.hypot(tx - sx, tz - sz);
+    const targetId = target.id;
+
+    this.effects.sound.playBow();
+    this.effects.spawnProjectile({
+      kind: 'spear',
+      sx,
+      sy,
+      sz,
+      tx,
+      tz,
+      flightTime: THREE.MathUtils.clamp(dist / 22, 0.22, 0.65),
+      arcHeight: Math.min(3.0, 0.6 + dist * 0.16),
+      onImpact: (ix, iz) => {
+        if (targetIsNest) {
+          const n = this.nests.find((item) => item.id === targetId && item.alive);
+          if (n) this.damageNest(n, u.def.throwDamage * 1.05, u);
+        } else {
+          const tgt = this.units.find((e) => e.id === targetId && e.alive);
+          if (tgt) {
+            const mult = u.def.multipliers[tgt.type] || 1;
+            const dx = tgt.x - sx;
+            const dz = tgt.z - sz;
+            const d = Math.hypot(dx, dz) || 1;
+            this.damageUnit(tgt, u.def.throwDamage * mult, u, dx / d, dz / d, u.def.knockback * 1.3);
+          }
+        }
+        this.effects.spawnHitPuff(ix, getTerrainHeight(ix, iz) + 0.5, iz, 0xe2e8f0, 4);
+      },
+    });
+  }
+
+  castMageOrb(u, target, targetIsNest) {
+    u.attackTimer = u.def.attackCooldown;
+    u.attackAnim = 1.0;
+    const sx = u.x + Math.sin(u.facing) * 0.5;
+    const sz = u.z + Math.cos(u.facing) * 0.5;
+    const sy = getTerrainHeight(u.x, u.z) + 1.65;
+    const tx = targetIsNest ? target.x : target.x + (target.vx || 0) * 0.25;
+    const tz = targetIsNest ? target.z : target.z + (target.vz || 0) * 0.25;
+    const dist = Math.hypot(tx - sx, tz - sz);
+
+    this.effects.sound.playMagicCast();
+    this.effects.spawnHitPuff(sx, sy, sz, 0x6bf7ff, 5);
+    this.effects.spawnProjectile({
+      kind: 'magic',
+      sx,
+      sy,
+      sz,
+      tx: tx + (Math.random() - 0.5) * 0.6,
+      tz: tz + (Math.random() - 0.5) * 0.6,
+      flightTime: THREE.MathUtils.clamp(dist / 18, 0.28, 0.9),
+      arcHeight: Math.min(4.2, 1.0 + dist * 0.18),
+      onImpact: (ix, iz) => this.detonateArcaneSplash(u, ix, iz, u.def.splashRadius, u.def.damage),
+    });
+  }
+
+  detonateArcaneSplash(attacker, ix, iz, radius, baseDmg) {
+    this.effects.spawnArcaneExplosion(ix, iz, radius);
+    this.cameraShake = Math.min(1, this.cameraShake + 0.35);
+    const enemyTeam = attacker.team === 'A' ? 'B' : 'A';
+
+    for (const e of this.units) {
+      if (!e.alive || e.team !== enemyTeam || e.burrowState === 'digging') continue;
+      const dx = e.x - ix;
+      const dz = e.z - iz;
+      const d = Math.hypot(dx, dz);
+      if (d <= radius + e.def.radius) {
+        const falloff = 1 - Math.max(0, d / (radius + e.def.radius)) * 0.45;
+        const mult = attacker.def.multipliers[e.type] || 1;
+        const nx = d > 0.01 ? dx / d : 0;
+        const nz = d > 0.01 ? dz / d : 1;
+        this.damageUnit(e, baseDmg * mult * falloff, attacker, nx, nz, attacker.def.knockback * falloff, {
+          isExplosive: true,
+        });
+      }
+    }
+
+    for (const n of this.nests) {
+      if (!n.alive || n.team !== enemyTeam) continue;
+      if (Math.hypot(n.x - ix, n.z - iz) <= radius + n.radius) {
+        this.damageNest(n, baseDmg * 1.15, attacker);
+      }
+    }
+
+    this.recordDrama(ix, iz, `${TEAMS[attacker.team].label} Mage Arcane Blast!`, 2.7);
+  }
+
+  fireTerminatorPlasma(u, target, isNest = false) {
+    u.attackTimer = u.def.attackCooldown;
+    u.attackAnim = 1.0;
+    if (u.model?.parts.muzzleFlash) u.model.parts.muzzleFlash.visible = true;
+
+    const sx = u.x + Math.sin(u.facing) * 0.88;
+    const sz = u.z + Math.cos(u.facing) * 0.88;
+    const sy = getTerrainHeight(u.x, u.z) + 1.02;
+    const ty = getTerrainHeight(target.x, target.z) + (isNest ? 0.65 : target.def.height * 0.55);
+
+    this.effects.spawnPlasmaBeam(sx, sy, sz, target.x, ty, target.z);
+    this.effects.spawnHitPuff(target.x, ty, target.z, 0xff4b8b, 4);
+
+    if (isNest) {
+      this.damageNest(target, u.def.damage * 1.1, u);
+      return;
+    }
+
+    const mult = u.def.multipliers[target.type] || 1;
+    const dx = target.x - u.x;
+    const dz = target.z - u.z;
+    const d = Math.hypot(dx, dz) || 1;
+    this.damageUnit(target, u.def.damage * mult, u, dx / d, dz / d, u.def.knockback, { isFire: true });
   }
 
   fireFlamethrowerCone(u, nx, nz, enemyUnits, enemyNests) {
@@ -1638,7 +1891,9 @@ export class BattleEngine {
           attacker.type === 'trex' ||
           attacker.type === 'cyclops' ||
           attacker.type === 'ape' ||
-          attacker.type === 'tank');
+          attacker.type === 'tank' ||
+          attacker.type === 'mage' ||
+          attacker.type === 'terminator');
       if (!bypassArmor) {
         dmg *= 0.35;
         if (Math.random() < 0.5) {
@@ -1684,6 +1939,12 @@ export class BattleEngine {
       const c = this.corpses.find((item) => item.id === u.carryingCorpseId);
       if (c) c.carrierId = null;
       u.carryingCorpseId = null;
+    }
+
+    // AI Murderbot core overload pulse on death!
+    if (u.type === 'terminator') {
+      this.effects.spawnArcaneExplosion(u.x, u.z, 2.8);
+      this.recordDrama(u.x, u.z, 'Murderbot Terminated!', 3.1);
     }
 
     // WWII Flamethrower volatile fuel tank explodes on death!
@@ -1907,6 +2168,7 @@ export class BattleEngine {
 
     const hopAmp =
       u.type === 'tank' ? 0.025 :
+      u.type === 'bush_baby' ? 0.42 :
       u.type === 'ant' || u.type === 'rat' ? 0.06 :
       u.type === 'trex' || u.type === 'cyclops' || u.type === 'ape' ? 0.14 :
       u.type === 'unicorn' || u.type === 'cat' ? 0.16 : 0.09;
@@ -2090,6 +2352,57 @@ export class BattleEngine {
         parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.35;
         parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.35;
       }
+    } else if (u.type === 'bush_baby') {
+      parts.body.position.z = atkArc * 0.35;
+      parts.body.position.y = atkArc * 0.46;
+      parts.body.rotation.x = atkArc * 0.42;
+      if (parts.tail) parts.tail.rotation.x = -0.35 + Math.sin(u.walkPhase) * 0.45;
+      if (parts.legs) {
+        parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.6;
+        parts.legs[1].rotation.x = Math.sin(u.walkPhase) * 0.6;
+      }
+    } else if (u.type === 'roman_spearman') {
+      const whip = Math.sin(u.throwAnim * Math.PI);
+      parts.body.position.z = atkArc * 0.24 + whip * 0.16;
+      parts.body.rotation.y = -atkArc * 0.22 - whip * 0.32;
+      if (parts.spearArm) {
+        parts.spearArm.rotation.x = -whip * 1.85;
+        parts.spearArm.position.z = 0.06 + atkArc * 0.44;
+      }
+      if (parts.spear) parts.spear.visible = u.throwAnim < 0.28;
+      if (parts.legs) {
+        parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.45;
+        parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.45;
+      }
+    } else if (u.type === 'terminator') {
+      parts.body.rotation.x = -atkArc * 0.08;
+      if (parts.muzzleFlash && u.attackAnim < 0.68) parts.muzzleFlash.visible = false;
+      if (parts.weapon) parts.weapon.position.z = 0.18 - atkArc * 0.16;
+      if (parts.leftArm) parts.leftArm.rotation.x = 0.35 - atkArc * 0.65;
+      if (parts.legs) {
+        parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.38;
+        parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.38;
+      }
+    } else if (u.type === 'elf_archer') {
+      parts.body.rotation.x = -atkArc * 0.14;
+      if (parts.bow) {
+        parts.bow.position.z = 0.3 - atkArc * 0.1;
+        parts.bow.rotation.x = -atkArc * 0.18;
+      }
+      if (parts.legs) {
+        parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.48;
+        parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.48;
+      }
+    } else if (u.type === 'mage') {
+      parts.body.rotation.x = -atkArc * 0.16;
+      if (parts.staff) {
+        parts.staff.rotation.x = -atkArc * 0.95;
+        parts.staff.position.y = 0.85 + atkArc * 0.25;
+      }
+      if (parts.orb) {
+        const os = 1 + Math.sin(this.elapsed * 9 + u.id) * 0.18 + atkArc * 0.85;
+        parts.orb.scale.setScalar(0.13 * os);
+      }
     } else if (u.type === 'ant') {
       // Forward bite lunge + snapping mandibles!
       parts.body.position.z = atkArc * 0.22;
@@ -2222,6 +2535,21 @@ export class BattleEngine {
     } else if (u.type === 'rat') {
       if (parts.eyeMat) parts.eyeMat.color.setHex(0x1a1c22);
       if (parts.tail) parts.tail.rotation.y = Math.sin(phase * 2.0) * 0.65;
+    } else if (u.type === 'bush_baby') {
+      root.position.y = baseY + bounce * 0.85;
+      if (parts.tail) parts.tail.rotation.z = Math.sin(phase * 2.0) * 0.6;
+    } else if (u.type === 'roman_spearman') {
+      if (parts.spear) parts.spear.visible = true;
+      if (parts.spearArm) parts.spearArm.rotation.x = -1.25 - bounce * 0.5;
+    } else if (u.type === 'terminator') {
+      if (parts.weapon) parts.weapon.rotation.x = -1.05 - bounce * 0.35;
+      if (parts.leftArm) parts.leftArm.rotation.x = -1.6 - bounce * 0.4;
+    } else if (u.type === 'elf_archer') {
+      if (parts.bow) parts.bow.rotation.x = -0.85 - bounce * 0.4;
+    } else if (u.type === 'mage') {
+      root.position.y = baseY + 0.35 + Math.sin(phase * 0.7) * 0.22;
+      if (parts.staff) parts.staff.rotation.x = -0.6 - bounce * 0.45;
+      if (parts.orb) parts.orb.scale.setScalar(0.18 + bounce * 0.08);
     } else if (u.type === 'ant') {
       if (parts.mandibles) {
         parts.mandibles[0].rotation.z = 0.35 + bounce * 0.45;
