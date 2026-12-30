@@ -419,40 +419,6 @@ html, body {
 .txt-blue { color: var(--blue-dark); }
 .txt-red { color: var(--red-dark); }
 
-/* --- BATTLE FEED --- */
-.battle-feed {
-  position: absolute;
-  top: 76px;
-  right: 18px;
-  width: 310px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  pointer-events: none;
-  z-index: 16;
-}
-
-.feed-toast {
-  padding: 8px 13px;
-  border-radius: 12px;
-  background: rgba(24, 29, 39, 0.82);
-  backdrop-filter: blur(8px);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 600;
-  border-left: 4px solid #ffd24c;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
-  animation: slideIn 0.24s ease;
-}
-
-.feed-toast.team-A { border-left-color: #4f9cff; }
-.feed-toast.team-B { border-left-color: #ff6270; }
-
-@keyframes slideIn {
-  from { opacity: 0; transform: translateX(18px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-
 /* --- PLANNING DOCK --- */
 .planning-dock {
   position: absolute;

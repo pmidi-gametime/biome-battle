@@ -48,7 +48,6 @@ export class UIController {
       presetsWrap: document.getElementById('presets-wrap'),
       territoryBanner: document.getElementById('territory-banner'),
       territoryText: document.getElementById('territory-text'),
-      battleFeed: document.getElementById('battle-feed'),
       planningDock: document.getElementById('planning-dock'),
       infoName: document.getElementById('info-name'),
       infoRole: document.getElementById('info-role'),
@@ -170,7 +169,6 @@ export class UIController {
     this.el.victoryOverlay.classList.add('hidden');
 
     if (!isBattle) {
-      this.el.battleFeed.innerHTML = '';
       this.renderPalette();
     }
   }
@@ -195,19 +193,14 @@ export class UIController {
     this.el.directorStatus.textContent = directorLabel;
   }
 
-  pushFeed(text, teamTag = 'neutral') {
-    const toast = document.createElement('div');
-    toast.className = `feed-toast team-${teamTag}`;
-    toast.textContent = text;
-    this.el.battleFeed.prepend(toast);
-    while (this.el.battleFeed.children.length > 4) {
-      this.el.battleFeed.lastElementChild.remove();
-    }
-    setTimeout(() => {
-      toast.style.transition = 'opacity 0.4s ease';
-      toast.style.opacity = '0';
-      setTimeout(() => toast.remove(), 420);
-    }, 4800);
+  flashSetupHint(html) {
+    const defaultHtml =
+      'Draw on the <strong class="txt-blue">Left (Team A)</strong> or <strong class="txt-red">Right (Team B)</strong> to place armies — click &amp; drag to paint!';
+    this.el.territoryText.innerHTML = html;
+    clearTimeout(this._hintTimer);
+    this._hintTimer = setTimeout(() => {
+      this.el.territoryText.innerHTML = defaultHtml;
+    }, 2600);
   }
 
   showVictory(winner) {

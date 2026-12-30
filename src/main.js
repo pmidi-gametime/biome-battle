@@ -26,9 +26,7 @@ const effects = new EffectsManager(scene, sound);
 const director = new CameraDirector(camera);
 
 let ui = null;
-const engine = new BattleEngine(scene, effects, (msg, tag) => {
-  if (ui) ui.pushFeed(msg, tag);
-});
+const engine = new BattleEngine(scene, effects);
 
 // --- PLANNING STATE & BATTLE-DRAW BRUSH ---
 const BATTLE_SIM_SPEED = 0.4;
@@ -87,8 +85,10 @@ function spawnCluster(teamId, type, cx, cz, count, spread) {
 function requestStartBattle() {
   const counts = engine.getTeamCounts();
   if (counts.countA === 0 || counts.countB === 0) {
-    const missing = counts.countA === 0 ? 'Team A (left side)' : 'Team B (right side)';
-    ui.pushFeed(`🖌️ Paint at least one unit on ${missing} first!`, counts.countA === 0 ? 'A' : 'B');
+    const missing = counts.countA === 0
+      ? '<strong class="txt-blue">Team A (left side)</strong>'
+      : '<strong class="txt-red">Team B (right side)</strong>';
+    ui.flashSetupHint(`Paint at least one unit on ${missing} before starting!`);
     return;
   }
 
