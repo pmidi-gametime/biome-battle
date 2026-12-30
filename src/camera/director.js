@@ -12,8 +12,8 @@ export class CameraDirector {
     this.mode = 'plan'; // 'plan' | 'battle'
     this.preset = 'auto'; // 'auto' | 'wide' | 'action' | 'hero' | 'overhead'
 
-    this.pos = new THREE.Vector3(0, 36.5, 31.0);
-    this.look = new THREE.Vector3(0, 0, 1.8);
+    this.pos = new THREE.Vector3(0, 46.5, 41.0);
+    this.look = new THREE.Vector3(0, 0, 9.2);
     this.desiredPos = this.pos.clone();
     this.desiredLook = this.look.clone();
 
@@ -44,10 +44,10 @@ export class CameraDirector {
   }
 
   update(dt, engine) {
-    // Unified Planning mode: centered tabletop overview framing both Blue (left) & Red (right) halves
+    // Unified Planning mode: pulled slightly back & framed upward so entire diorama fits cleanly above the larger edge-to-edge unit bar
     if (this.mode === 'plan') {
-      this.desiredPos.set(0, 36.5, 31.0);
-      this.desiredLook.set(0, 0, 1.8);
+      this.desiredPos.set(0, 46.5, 41.0);
+      this.desiredLook.set(0, 0, 9.2);
       this.applySmoothing(dt, 4.0, 0);
       return;
     }

@@ -49,11 +49,6 @@ export class UIController {
       territoryBanner: document.getElementById('territory-banner'),
       territoryText: document.getElementById('territory-text'),
       planningDock: document.getElementById('planning-dock'),
-      infoName: document.getElementById('info-name'),
-      infoRole: document.getElementById('info-role'),
-      infoDesc: document.getElementById('info-desc'),
-      infoStrong: document.getElementById('info-strong'),
-      infoWeak: document.getElementById('info-weak'),
       catTabs: document.getElementById('cat-tabs'),
       unitPalette: document.getElementById('unit-palette'),
       toolPaint: document.getElementById('tool-paint'),
@@ -75,7 +70,6 @@ export class UIController {
 
     this.buildPresetsMenu();
     this.renderPalette();
-    this.updateUnitInfo(this.selectedUnit);
     this.bindEvents();
   }
 
@@ -117,10 +111,7 @@ export class UIController {
         this.selectedUnit = id;
         this.setTool('paint');
         this.renderPalette();
-        this.updateUnitInfo(id);
       });
-      card.addEventListener('mouseenter', () => this.updateUnitInfo(id));
-      card.addEventListener('mouseleave', () => this.updateUnitInfo(this.selectedUnit));
       this.el.unitPalette.appendChild(card);
     }
 
@@ -137,16 +128,6 @@ export class UIController {
       `;
       this.el.unitPalette.appendChild(card);
     }
-  }
-
-  updateUnitInfo(unitId) {
-    const def = UNIT_DEFS[unitId];
-    if (!def) return;
-    this.el.infoName.textContent = def.name;
-    this.el.infoRole.textContent = def.role;
-    this.el.infoDesc.textContent = def.shortDesc;
-    this.el.infoStrong.textContent = def.strongAgainst;
-    this.el.infoWeak.textContent = def.weakAgainst;
   }
 
   setTool(tool) {

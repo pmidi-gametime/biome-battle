@@ -116,7 +116,7 @@ function newBattle() {
   setPhase('plan');
 }
 
-const unitThumbnails = generateUnitThumbnails(128);
+const unitThumbnails = generateUnitThumbnails(160);
 
 ui = new UIController({
   onToggleMute: (m) => sound.setMuted(m),

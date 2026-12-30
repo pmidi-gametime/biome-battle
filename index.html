@@ -78,66 +78,43 @@
       <span id="territory-text">Draw on the <strong class="txt-blue">Left (Team A)</strong> or <strong class="txt-red">Right (Team B)</strong> to place armies — click &amp; drag to paint!</span>
     </div>
 
-    <!-- PLANNING DOCK (Battle-Draw Brush & Unit Palette) -->
+    <!-- PLANNING DOCK (Stand-alone floating Start Battle + Full-Width Edge-to-Edge Unit Bar) -->
     <section id="planning-dock" class="planning-dock">
-      <!-- Unit Mechanic Callout Strip -->
-      <div id="unit-info-strip" class="unit-info-strip">
-        <div class="info-main">
-          <span id="info-name" class="info-name">Ants</span>
-          <span id="info-role" class="info-role">Swarm • Colony</span>
-          <span id="info-desc" class="info-desc">Burrows a nest &amp; drags dead enemies home to hatch reinforcements.</span>
-        </div>
-        <div class="info-rps">
-          <span class="rps-good">▲ <span id="info-strong">Giants</span></span>
-          <span class="rps-bad">▼ <span id="info-weak">T-Rex AoE</span></span>
-        </div>
+      <div class="floating-cta-row">
+        <button id="btn-primary-cta" class="primary-cta battle floating-start">
+          ⚔️ START BATTLE
+        </button>
       </div>
 
       <div class="dock-surface">
-        <!-- Category Tabs + Unit Cards -->
-        <div class="dock-left">
+        <div class="dock-header">
           <div class="cat-tabs" id="cat-tabs">
             <button class="cat-tab active" data-cat="all">All (12)</button>
             <button class="cat-tab" data-cat="animals">🐾 Animals (4)</button>
             <button class="cat-tab" data-cat="army">⚔️ Army (4)</button>
             <button class="cat-tab" data-cat="mythical">✨ Mythical (4)</button>
           </div>
-          <div id="unit-palette" class="unit-palette"></div>
-        </div>
 
-        <div class="dock-divider"></div>
-
-        <!-- Brush Controls & Primary Action -->
-        <div class="dock-right">
-          <div class="brush-controls">
-            <div class="control-group">
-              <span class="ctrl-label">Tool</span>
-              <div class="seg-group">
-                <button id="tool-paint" class="seg-btn active" title="Draw units onto field">🖌️ Draw</button>
-                <button id="tool-erase" class="seg-btn" title="Erase units">🧹 Erase</button>
-              </div>
-            </div>
-
-            <div class="control-group compact">
-              <span class="ctrl-label">Field</span>
-              <div class="mini-actions">
-                <button id="btn-undo" class="mini-btn" title="Undo last stroke">↩</button>
-                <button id="btn-clear-all" class="mini-btn danger" title="Clear entire field">🗑️</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="primary-cta-wrap">
+          <div class="dock-tools">
             <div class="power-summary">
               <span class="pow-a">Blue ⚡<strong id="power-a">0</strong></span>
               <span class="pow-vs">vs</span>
               <span class="pow-b">Red ⚡<strong id="power-b">0</strong></span>
             </div>
-            <button id="btn-primary-cta" class="primary-cta battle">
-              ⚔️ START BATTLE
-            </button>
+
+            <div class="seg-group">
+              <button id="tool-paint" class="seg-btn active" title="Draw units onto field">🖌️ Draw</button>
+              <button id="tool-erase" class="seg-btn" title="Erase units">🧹 Erase</button>
+            </div>
+
+            <div class="mini-actions">
+              <button id="btn-undo" class="mini-btn" title="Undo last stroke">↩</button>
+              <button id="btn-clear-all" class="mini-btn danger" title="Clear entire field">🗑️</button>
+            </div>
           </div>
         </div>
+
+        <div id="unit-palette" class="unit-palette"></div>
       </div>
     </section>
 
