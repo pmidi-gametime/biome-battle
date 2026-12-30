@@ -3,12 +3,18 @@ import { ARENA, TEAMS, UNIT_DEFS } from '../config/units.js';
 import { getTerrainHeight } from '../scene/diorama.js';
 import { createAntNestModel, createUnitModel } from '../scene/models.js';
 
-const MAX_ANTS_PER_TEAM = 40;
-const MAX_RATS_PER_TEAM = 38;
-const MAX_TOTAL_UNITS = 260;
+const MAX_ANTS_PER_TEAM = 120;
+const MAX_RATS_PER_TEAM = 110;
+export const MAX_TOTAL_UNITS = 600;
+const MAX_CORPSES = 75;
 const ANT_HILL_HP = 145;
 const ANT_HILL_RADIUS = 1.6;
 const ANT_BURROW_DURATION = 2.0;
+
+// Fast reusable spatial hash grid for O(N) separation & local queries up to 600+ units
+const GRID_CELL = 3.0;
+const GRID_COLS = Math.ceil((ARENA.HALF_W * 2) / GRID_CELL) + 2;
+const GRID_ROWS = Math.ceil((ARENA.HALF_D * 2) / GRID_CELL) + 2;
 
 export class BattleEngine {
   constructor(scene, effects, onFeedEvent) {
@@ -51,6 +57,51 @@ export class BattleEngine {
     this.hotspots = [];
     this.lastDramaEvent = null;
     this.cameraShake = 0;
+
+    // Pre-allocated spatial grid buckets (zero per-frame allocations)
+    this.gridBuckets = Array.from({ length: GRID_COLS * GRID_ROWS }, () => []);
+    this.gridUsed = [];
+  }
+
+  cellIndex(x, z) {
+    const col = Math.max(0, Math.min(GRID_COLS - 1, Math.floor((x + ARENA.HALF_W) / GRID_CELL) + 1));
+    const row = Math.max(0, Math.min(GRID_ROWS - 1, Math.floor((z + ARENA.HALF_D) / GRID_CELL) + 1));
+    return row * GRID_COLS + col;
+  }
+
+  rebuildSpatialGrid(surfacedUnits) {
+    for (let i = 0; i < this.gridUsed.length; i++) {
+      this.gridBuckets[this.gridUsed[i]].length = 0;
+    }
+    this.gridUsed.length = 0;
+
+    for (let i = 0; i < surfacedUnits.length; i++) {
+      const u = surfacedUnits[i];
+      const idx = this.cellIndex(u.x, u.z);
+      const bucket = this.gridBuckets[idx];
+      if (bucket.length === 0) this.gridUsed.push(idx);
+      bucket.push(u);
+    }
+  }
+
+  forEachNearby(x, z, radius, fn) {
+    const cMin = Math.max(0, Math.floor((x - radius + ARENA.HALF_W) / GRID_CELL) + 1);
+    const cMax = Math.min(GRID_COLS - 1, Math.floor((x + radius + ARENA.HALF_W) / GRID_CELL) + 1);
+    const rMin = Math.max(0, Math.floor((z - radius + ARENA.HALF_D) / GRID_CELL) + 1);
+    const rMax = Math.min(GRID_ROWS - 1, Math.floor((z + radius + ARENA.HALF_D) / GRID_CELL) + 1);
+    const rSq = radius * radius;
+    for (let r = rMin; r <= rMax; r++) {
+      const rowOff = r * GRID_COLS;
+      for (let c = cMin; c <= cMax; c++) {
+        const bucket = this.gridBuckets[rowOff + c];
+        for (let i = 0; i < bucket.length; i++) {
+          const other = bucket[i];
+          const dx = other.x - x;
+          const dz = other.z - z;
+          if (dx * dx + dz * dz <= rSq) fn(other);
+        }
+      }
+    }
   }
 
   resetStats() {
@@ -74,6 +125,51 @@ export class BattleEngine {
     this.hotspots = [];
     this.lastDramaEvent = null;
     this.cameraShake = 0;
+
+    // Pre-allocated spatial grid buckets (zero per-frame allocations)
+    this.gridBuckets = Array.from({ length: GRID_COLS * GRID_ROWS }, () => []);
+    this.gridUsed = [];
+  }
+
+  cellIndex(x, z) {
+    const col = Math.max(0, Math.min(GRID_COLS - 1, Math.floor((x + ARENA.HALF_W) / GRID_CELL) + 1));
+    const row = Math.max(0, Math.min(GRID_ROWS - 1, Math.floor((z + ARENA.HALF_D) / GRID_CELL) + 1));
+    return row * GRID_COLS + col;
+  }
+
+  rebuildSpatialGrid(surfacedUnits) {
+    for (let i = 0; i < this.gridUsed.length; i++) {
+      this.gridBuckets[this.gridUsed[i]].length = 0;
+    }
+    this.gridUsed.length = 0;
+
+    for (let i = 0; i < surfacedUnits.length; i++) {
+      const u = surfacedUnits[i];
+      const idx = this.cellIndex(u.x, u.z);
+      const bucket = this.gridBuckets[idx];
+      if (bucket.length === 0) this.gridUsed.push(idx);
+      bucket.push(u);
+    }
+  }
+
+  forEachNearby(x, z, radius, fn) {
+    const cMin = Math.max(0, Math.floor((x - radius + ARENA.HALF_W) / GRID_CELL) + 1);
+    const cMax = Math.min(GRID_COLS - 1, Math.floor((x + radius + ARENA.HALF_W) / GRID_CELL) + 1);
+    const rMin = Math.max(0, Math.floor((z - radius + ARENA.HALF_D) / GRID_CELL) + 1);
+    const rMax = Math.min(GRID_ROWS - 1, Math.floor((z + radius + ARENA.HALF_D) / GRID_CELL) + 1);
+    const rSq = radius * radius;
+    for (let r = rMin; r <= rMax; r++) {
+      const rowOff = r * GRID_COLS;
+      for (let c = cMin; c <= cMax; c++) {
+        const bucket = this.gridBuckets[rowOff + c];
+        for (let i = 0; i < bucket.length; i++) {
+          const other = bucket[i];
+          const dx = other.x - x;
+          const dz = other.z - z;
+          if (dx * dx + dz * dz <= rSq) fn(other);
+        }
+      }
+    }
   }
 
   clearAll() {
@@ -107,6 +203,12 @@ export class BattleEngine {
     const cy = getTerrainHeight(cx, cz);
 
     const model = createUnitModel(type, teamId);
+    // When field is heavily populated (>300 units), skip shadow-casting on additional infantry to keep FPS silky
+    if (this.units.length > 300 && def.corpseMass <= 2.5) {
+      model.root.traverse((obj) => {
+        if (obj.isMesh) obj.castShadow = false;
+      });
+    }
     const facing = teamId === 'A' ? Math.PI / 2 : -Math.PI / 2;
     model.root.position.set(cx, cy, cz);
     model.root.rotation.y = facing;
@@ -167,10 +269,12 @@ export class BattleEngine {
       fleeTimer: 0,
       rallyGrace: 0,
       moraleCheckTimer: 0.3 + Math.random() * 0.4,
-      // T-Rex / Ape alternating attacks
+      // T-Rex / Ape alternating attacks & target scan throttling
       attackCount: 0,
       stepTimer: Math.random() * 0.4,
       targetId: null,
+      targetIsNest: false,
+      retargetTimer: Math.random() * 0.2,
     };
 
     this.units.push(unit);
@@ -334,6 +438,11 @@ export class BattleEngine {
     this.updateNests(dt);
     this.updateCorpses(dt);
 
+    // Prune dead units once per frame so this.units only holds living units (keeps cap & loops tight!)
+    for (let i = this.units.length - 1; i >= 0; i--) {
+      if (!this.units[i].alive) this.units.splice(i, 1);
+    }
+
     const teamA = [];
     const teamB = [];
     const surfaceA = [];
@@ -411,6 +520,10 @@ export class BattleEngine {
       if (u.carryingCorpseId || u.targetCorpseId) foragingCounts[u.team]++;
     }
 
+    // Build O(N) spatial grid once per frame for fast separation & nearby queries
+    const allSurfaced = surfaceA.concat(surfaceB);
+    this.rebuildSpatialGrid(allSurfaced);
+
     this.hotspots = [];
     for (const u of this.units) {
       if (!u.alive) continue;
@@ -420,7 +533,7 @@ export class BattleEngine {
       this.updateUnit(u, allies, enemyUnits, enemyNests, dt, foragingCounts, antTotals, ratCounts);
     }
 
-    this.applySeparation(dt);
+    this.applySeparation(allSurfaced, dt);
 
     for (const u of this.units) {
       if (!u.alive || u.burrowState === 'digging') continue;
@@ -647,16 +760,15 @@ export class BattleEngine {
       }
     }
 
-    // --- ROMAN LEGION SHIELD WALL CHECK ---
+    // --- ROMAN LEGION SHIELD WALL CHECK (fast spatial grid lookup) ---
     if (u.type === 'roman') {
-      let nearbyRomans = 0;
-      for (const a of allies) {
-        if (a.id !== u.id && a.type === 'roman' && Math.hypot(a.x - u.x, a.z - u.z) <= 3.3) {
-          nearbyRomans++;
-          if (nearbyRomans >= 1) break;
+      let foundAlly = false;
+      this.forEachNearby(u.x, u.z, 3.3, (other) => {
+        if (!foundAlly && other.id !== u.id && other.team === u.team && other.type === 'roman') {
+          foundAlly = true;
         }
-      }
-      u.shieldWallActive = nearbyRomans >= 1;
+      });
+      u.shieldWallActive = foundAlly;
     }
 
     // --- RAT RAPID REPRODUCTION ---
@@ -788,36 +900,67 @@ export class BattleEngine {
       }
     }
 
-    // Target acquisition (living enemy units + enemy Ant Hills!)
+    // Target acquisition with throttled re-scan (fast O(1) reuse between scans for 600-unit battles!)
+    u.retargetTimer -= dt;
     let target = null;
-    let targetIsNest = false;
-    let bestScore = Infinity;
+    let targetIsNest = u.targetIsNest;
 
-    for (const e of enemyUnits) {
-      const dist = Math.hypot(e.x - u.x, e.z - u.z);
-      let score = dist;
-      // Cats love hunting Rats & Ants!
-      if (u.type === 'cat' && (e.type === 'rat' || e.type === 'ant')) score *= 0.6;
-      if (e.id === u.targetId) score *= 0.85;
-      if (score < bestScore) {
-        bestScore = score;
-        target = e;
-        targetIsNest = false;
+    if (u.targetId !== null && u.retargetTimer > 0) {
+      if (targetIsNest) {
+        target = enemyNests.find((n) => n.id === u.targetId) || null;
+      } else {
+        target = enemyUnits.find((e) => e.id === u.targetId) || null;
       }
     }
 
-    for (const n of enemyNests) {
-      const dist = Math.hypot(n.x - u.x, n.z - u.z);
-      const score = enemyUnits.length > 0 ? dist * 1.25 + 1.5 : dist;
-      if (score < bestScore) {
-        bestScore = score;
-        target = n;
-        targetIsNest = true;
+    if (!target) {
+      u.retargetTimer = 0.24 + Math.random() * 0.14;
+      let bestScore = Infinity;
+      targetIsNest = false;
+
+      // Fast path: check nearby enemies in spatial grid first (within 9.5u) before scanning whole map!
+      this.forEachNearby(u.x, u.z, 9.5, (e) => {
+        if (e.team === u.team) return;
+        const dist = Math.hypot(e.x - u.x, e.z - u.z);
+        let score = dist;
+        if (u.type === 'cat' && (e.type === 'rat' || e.type === 'ant')) score *= 0.6;
+        if (e.id === u.targetId) score *= 0.85;
+        if (score < bestScore) {
+          bestScore = score;
+          target = e;
+          targetIsNest = false;
+        }
+      });
+
+      // Fallback full scan if no enemies within 9.5u
+      if (!target) {
+        for (const e of enemyUnits) {
+          const dist = Math.hypot(e.x - u.x, e.z - u.z);
+          let score = dist;
+          if (u.type === 'cat' && (e.type === 'rat' || e.type === 'ant')) score *= 0.6;
+          if (e.id === u.targetId) score *= 0.85;
+          if (score < bestScore) {
+            bestScore = score;
+            target = e;
+            targetIsNest = false;
+          }
+        }
+      }
+
+      for (const n of enemyNests) {
+        const dist = Math.hypot(n.x - u.x, n.z - u.z);
+        const score = enemyUnits.length > 0 ? dist * 1.25 + 1.5 : dist;
+        if (score < bestScore) {
+          bestScore = score;
+          target = n;
+          targetIsNest = true;
+        }
       }
     }
 
     if (!target) return;
     u.targetId = target.id;
+    u.targetIsNest = targetIsNest;
 
     const dx = target.x - u.x;
     const dz = target.z - u.z;
@@ -1129,26 +1272,27 @@ export class BattleEngine {
     this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} Cyclops Club Smash!`, 2.8, u.id);
   }
 
-  evaluateMorale(u, allies, enemyUnits) {
+  evaluateMorale(u) {
     let allyPower = u.def.power;
-    for (const a of allies) {
-      if (a.id === u.id || a.fleeTimer > 0) continue;
-      if (Math.hypot(a.x - u.x, a.z - u.z) <= 6.8) {
-        allyPower += a.def.power;
-      }
-    }
-
     let enemyPower = 0;
     let enemyCount = 0;
     let nearGiant = false;
-    for (const e of enemyUnits) {
-      const d = Math.hypot(e.x - u.x, e.z - u.z);
-      if (d <= 7.2) {
-        enemyPower += e.def.power;
+
+    this.forEachNearby(u.x, u.z, 7.2, (other) => {
+      if (other.id === u.id) return;
+      if (other.team === u.team) {
+        if (other.fleeTimer <= 0) allyPower += other.def.power;
+      } else {
+        enemyPower += other.def.power;
         enemyCount++;
-        if ((e.type === 'trex' || e.type === 'cyclops' || e.type === 'tank') && d <= 6.2) nearGiant = true;
+        if (
+          (other.type === 'trex' || other.type === 'cyclops' || other.type === 'tank') &&
+          Math.hypot(other.x - u.x, other.z - u.z) <= 6.2
+        ) {
+          nearGiant = true;
+        }
       }
-    }
+    });
 
     if (enemyCount === 0) return;
 
@@ -1651,6 +1795,17 @@ export class BattleEngine {
 
     this.corpses.push(corpse);
 
+    // Cap total resting corpses on the grass so huge 600-unit battles keep draw calls low!
+    if (this.corpses.length > MAX_CORPSES) {
+      const dropIdx = this.corpses.findIndex(
+        (c) => c.carrierId === null && c.resurrectingForTeam === null && !c.consumed
+      );
+      if (dropIdx !== -1) {
+        this.unitsGroup.remove(this.corpses[dropIdx].mesh);
+        this.corpses.splice(dropIdx, 1);
+      }
+    }
+
     if (zombieTeam) {
       this.effects.spawnInfectionBurst(u.x, getTerrainHeight(u.x, u.z) + 0.4, u.z, 10);
     }
@@ -1734,13 +1889,13 @@ export class BattleEngine {
     }
   }
 
-  applySeparation(dt) {
-    const alive = this.units.filter((u) => u.alive && u.burrowState !== 'digging');
-    const n = alive.length;
-    for (let i = 0; i < n; i++) {
+  applySeparation(alive, dt) {
+    // O(N) spatial-grid separation: checks only immediate neighboring cells (scales smoothly to 600+ units!)
+    for (let i = 0; i < alive.length; i++) {
       const a = alive[i];
-      for (let j = i + 1; j < n; j++) {
-        const b = alive[j];
+      const searchR = a.def.radius + 1.85;
+      this.forEachNearby(a.x, a.z, searchR, (b) => {
+        if (b.id <= a.id) return;
         const dx = b.x - a.x;
         const dz = b.z - a.z;
         const minDist = (a.def.radius + b.def.radius) * 0.92;
@@ -1758,7 +1913,7 @@ export class BattleEngine {
           b.x += nx * overlap * shareB;
           b.z += nz * overlap * shareB;
         }
-      }
+      });
     }
   }
 

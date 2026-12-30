@@ -37,10 +37,10 @@ function makeBaseRing(radius, teamId) {
   return base;
 }
 
-function enableShadows(root) {
+function enableShadows(root, cast = true) {
   root.traverse((obj) => {
     if (obj.isMesh && !obj.userData.noShadow) {
-      obj.castShadow = true;
+      obj.castShadow = cast;
       obj.receiveShadow = true;
     }
   });
@@ -1134,7 +1134,9 @@ export function createUnitModel(type, teamId) {
   root.add(fireAura);
   parts.fireAura = fireAura;
 
-  enableShadows(root);
+  // Skip shadow-casting on tiny Ants & Rats to cut thousands of draw calls in huge 500-600 unit swarms!
+  const castShadows = type !== 'ant' && type !== 'rat';
+  enableShadows(root, castShadows);
   return { root, parts };
 }
 

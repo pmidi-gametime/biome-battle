@@ -3,7 +3,7 @@ import { ARENA, TEAMS, UNIT_DEFS } from './config/units.js';
 import { createPlainsDiorama } from './scene/diorama.js';
 import { generateUnitThumbnails } from './scene/thumbnails.js';
 import { EffectsManager, SoundSynth } from './sim/effects.js';
-import { BattleEngine } from './sim/engine.js';
+import { BattleEngine, MAX_TOTAL_UNITS } from './sim/engine.js';
 import { CameraDirector } from './camera/director.js';
 import { UIController } from './ui/controller.js';
 
@@ -200,6 +200,8 @@ function applyBrushAt(point, isInitialClick) {
     effects.spawnRingPulse(x, z, team.colorInt, Math.max(0.85, spread * 0.8));
     sound.playPaint(ui.selectedUnit === 'trex' ? 0.55 : ui.selectedUnit === 'ant' ? 1.45 : 1.0);
     ui.updateCounts(engine.getTeamCounts());
+  } else if (engine.units.length >= MAX_TOTAL_UNITS) {
+    ui.flashSetupHint(`Max field limit reached (<strong>${MAX_TOTAL_UNITS} units</strong>) — hit Start Battle!`);
   }
 }
 
