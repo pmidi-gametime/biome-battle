@@ -150,10 +150,10 @@ function getTeamForX(x) {
 
 function getCurrentBrushRadius() {
   if (ui.tool === 'erase') {
-    return [1.6, 2.8, 4.2][ui.brushSizeIdx];
+    return 2.8;
   }
   const def = UNIT_DEFS[ui.selectedUnit];
-  return Math.max(def.radius + 0.35, def.brushSpread[ui.brushSizeIdx] + 0.4);
+  return Math.max(def.radius + 0.35, def.brushSpread[1] + 0.4);
 }
 
 function applyBrushAt(point, isInitialClick) {
@@ -178,15 +178,15 @@ function applyBrushAt(point, isInitialClick) {
   const x = THREE.MathUtils.clamp(point.x, team.minX, team.maxX);
 
   const def = UNIT_DEFS[ui.selectedUnit];
-  const minStep = def.brushSpacing * (ui.brushSizeIdx === 0 ? 0.9 : ui.brushSizeIdx === 1 ? 1.15 : 1.45);
+  const minStep = def.brushSpacing * 1.15;
   if (!isInitialClick && lastStrokePos) {
     const d = Math.hypot(x - lastStrokePos.x, z - lastStrokePos.z);
     if (d < minStep) return;
   }
   lastStrokePos = { x, z };
 
-  const count = def.brushCluster[ui.brushSizeIdx];
-  const spread = def.brushSpread[ui.brushSizeIdx];
+  const count = def.brushCluster[1];
+  const spread = def.brushSpread[1];
   const spawnedIds = spawnCluster(team.id, ui.selectedUnit, x, z, count, spread);
   if (spawnedIds.length > 0) {
     currentStrokeIds.push(...spawnedIds);

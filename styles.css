@@ -660,13 +660,14 @@ html, body {
   flex-direction: column;
   justify-content: space-between;
   gap: 8px;
-  min-width: 268px;
+  min-width: 220px;
   flex-shrink: 0;
 }
 
 .brush-controls {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
 }
 

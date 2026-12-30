@@ -28,7 +28,6 @@ export class UIController {
     this.selectedUnit = 'ant';
     this.category = 'all';
     this.tool = 'paint'; // 'paint' | 'erase'
-    this.brushSizeIdx = 1; // 0: Single, 1: Squad, 2: Swarm
     this.muted = false;
 
     this.el = {
@@ -59,7 +58,6 @@ export class UIController {
       unitPalette: document.getElementById('unit-palette'),
       toolPaint: document.getElementById('tool-paint'),
       toolErase: document.getElementById('tool-erase'),
-      brushSizeGroup: document.getElementById('brush-size-group'),
       btnUndo: document.getElementById('btn-undo'),
       btnClearAll: document.getElementById('btn-clear-all'),
       powerA: document.getElementById('power-a'),
@@ -272,13 +270,6 @@ export class UIController {
 
     this.el.toolPaint.addEventListener('click', () => this.setTool('paint'));
     this.el.toolErase.addEventListener('click', () => this.setTool('erase'));
-
-    this.el.brushSizeGroup.addEventListener('click', (e) => {
-      const btn = e.target.closest('.seg-btn');
-      if (!btn) return;
-      this.brushSizeIdx = Number(btn.dataset.size);
-      this.el.brushSizeGroup.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
-    });
 
     this.el.btnUndo.addEventListener('click', () => this.cb.onUndo());
     this.el.btnClearAll.addEventListener('click', () => this.cb.onClearAll());
