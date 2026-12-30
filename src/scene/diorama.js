@@ -30,15 +30,15 @@ export function createPlainsDiorama(scene) {
 
   // Soft sunlit sky dome background
   scene.background = new THREE.Color(0xdbeeff);
-  scene.fog = new THREE.FogExp2(0xdbeeff, 0.0068);
+  scene.fog = new THREE.FogExp2(0xdbeeff, 0.0042);
 
-  // Warm studio-tabletop backdrop plane far beneath diorama so it feels like a miniature world
+  // Warm studio-tabletop backdrop plane far beneath expanded diorama
   const tableMat = new THREE.MeshStandardMaterial({
     color: 0xe9e1d2,
     roughness: 0.92,
     metalness: 0.0,
   });
-  const tableMesh = new THREE.Mesh(new THREE.CircleGeometry(140, 48), tableMat);
+  const tableMesh = new THREE.Mesh(new THREE.CircleGeometry(220, 48), tableMat);
   tableMesh.rotation.x = -Math.PI / 2;
   tableMesh.position.y = -4.2;
   tableMesh.receiveShadow = true;
@@ -46,16 +46,16 @@ export function createPlainsDiorama(scene) {
 
   // Soft directional sunlight + sky/ground hemisphere bounce
   const hemi = new THREE.HemisphereLight(0xf6fbff, 0xc9b48a, 0.95);
-  hemi.position.set(0, 40, 0);
+  hemi.position.set(0, 50, 0);
   scene.add(hemi);
 
   const sun = new THREE.DirectionalLight(0xfff6e5, 1.55);
-  sun.position.set(24, 38, 20);
+  sun.position.set(34, 52, 28);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.near = 6;
-  sun.shadow.camera.far = 105;
-  const d = 31;
+  sun.shadow.camera.near = 8;
+  sun.shadow.camera.far = 150;
+  const d = 46;
   sun.shadow.camera.left = -d;
   sun.shadow.camera.right = d;
   sun.shadow.camera.top = d;
@@ -72,8 +72,8 @@ export function createPlainsDiorama(scene) {
   const depth = ARENA.HALF_D * 2;
 
   // --- Sculpted Grass Top Surface (clickable raycast target) ---
-  const segX = 72;
-  const segZ = 48;
+  const segX = 96;
+  const segZ = 64;
   const groundGeo = new THREE.PlaneGeometry(width, depth, segX, segZ);
   groundGeo.rotateX(-Math.PI / 2);
 
@@ -213,13 +213,14 @@ export function createPlainsDiorama(scene) {
     decorGroup.add(t);
   }
 
-  // Place stylized toy trees along the back & corner perimeter edges
+  // Place stylized toy trees along the back & corner perimeter edges of the expanded 72x48 plains
   const treeSpots = [
-    [-22.2, -14.2, 1.25], [-19.8, -14.8, 0.92], [-15.2, -14.7, 1.05],
-    [-8.4, -14.9, 0.88], [7.8, -14.8, 1.1], [14.6, -14.6, 0.96],
-    [20.2, -14.5, 1.28], [22.4, -13.1, 0.9], [-22.6, 13.6, 1.15],
-    [-19.5, 14.7, 0.86], [19.4, 14.6, 1.05], [22.4, 13.4, 0.92],
-    [-22.8, -4.5, 0.85], [22.8, 5.2, 0.92],
+    [-33.8, -21.8, 1.4], [-30.2, -22.4, 1.05], [-23.5, -22.2, 1.18],
+    [-15.2, -22.4, 1.0], [-7.5, -22.3, 0.92], [8.2, -22.2, 1.15],
+    [16.8, -22.4, 1.05], [24.2, -22.1, 1.12], [31.2, -22.0, 1.38],
+    [34.0, -19.8, 1.0], [-34.2, 20.6, 1.28], [-30.0, 22.1, 0.98],
+    [29.8, 22.0, 1.18], [33.8, 20.4, 1.04], [-34.4, -7.2, 0.98],
+    [-34.2, 6.8, 1.06], [34.4, -6.5, 1.0], [34.2, 8.2, 1.08],
   ];
   for (const [x, z, s] of treeSpots) {
     addToyTree(x, z, s);
@@ -228,7 +229,7 @@ export function createPlainsDiorama(scene) {
   // Smooth river pebble clusters near perimeter
   const pebbleMat = new THREE.MeshStandardMaterial({ color: 0xb9b4ab, roughness: 0.65 });
   const pebbleDarkMat = new THREE.MeshStandardMaterial({ color: 0x9c968d, roughness: 0.7 });
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 36; i++) {
     const onTopBottom = rand() > 0.35;
     let x, z;
     if (onTopBottom) {
@@ -254,7 +255,7 @@ export function createPlainsDiorama(scene) {
   // Scattered tiny wildflower clusters across the open field (flat/tiny so units step right over)
   const flowerPalette = [0xfff49a, 0xffffff, 0xffb3c6, 0xa8d8ff];
   const flowerGeo = new THREE.SphereGeometry(0.11, 6, 5);
-  for (let i = 0; i < 75; i++) {
+  for (let i = 0; i < 125; i++) {
     const x = (rand() * 2 - 1) * (ARENA.HALF_W - 2);
     const z = (rand() * 2 - 1) * (ARENA.HALF_D - 2);
     const col = flowerPalette[Math.floor(rand() * flowerPalette.length)];

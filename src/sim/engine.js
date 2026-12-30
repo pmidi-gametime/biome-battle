@@ -2,17 +2,18 @@ import * as THREE from '../../vendor/three.module.min.js';
 import { ARENA, TEAMS, UNIT_DEFS } from '../config/units.js';
 import { getTerrainHeight } from '../scene/diorama.js';
 import { createAntNestModel, createUnitModel } from '../scene/models.js';
+import { SWARM_TYPES, SwarmInstancedRenderer } from '../scene/swarmRenderer.js';
 
-const MAX_ANTS_PER_TEAM = 120;
-const MAX_RATS_PER_TEAM = 110;
-export const MAX_TOTAL_UNITS = 600;
-const MAX_CORPSES = 75;
+const MAX_ANTS_PER_TEAM = 220;
+const MAX_RATS_PER_TEAM = 200;
+export const MAX_TOTAL_UNITS = 1200;
+const MAX_CORPSES = 110;
 const ANT_HILL_HP = 145;
 const ANT_HILL_RADIUS = 1.6;
 const ANT_BURROW_DURATION = 2.0;
 
-// Fast reusable spatial hash grid for O(N) separation & local queries up to 600+ units
-const GRID_CELL = 3.0;
+// Fast reusable spatial hash grid for O(N) separation & local queries up to 1,200+ units
+const GRID_CELL = 3.2;
 const GRID_COLS = Math.ceil((ARENA.HALF_W * 2) / GRID_CELL) + 2;
 const GRID_ROWS = Math.ceil((ARENA.HALF_D * 2) / GRID_CELL) + 2;
 
@@ -25,6 +26,7 @@ export class BattleEngine {
     this.unitsGroup = new THREE.Group();
     this.nestsGroup = new THREE.Group();
     scene.add(this.unitsGroup, this.nestsGroup);
+    this.swarmRenderer = new SwarmInstancedRenderer(scene);
 
     this.nextId = 1;
     this.units = [];
@@ -125,56 +127,11 @@ export class BattleEngine {
     this.hotspots = [];
     this.lastDramaEvent = null;
     this.cameraShake = 0;
-
-    // Pre-allocated spatial grid buckets (zero per-frame allocations)
-    this.gridBuckets = Array.from({ length: GRID_COLS * GRID_ROWS }, () => []);
-    this.gridUsed = [];
-  }
-
-  cellIndex(x, z) {
-    const col = Math.max(0, Math.min(GRID_COLS - 1, Math.floor((x + ARENA.HALF_W) / GRID_CELL) + 1));
-    const row = Math.max(0, Math.min(GRID_ROWS - 1, Math.floor((z + ARENA.HALF_D) / GRID_CELL) + 1));
-    return row * GRID_COLS + col;
-  }
-
-  rebuildSpatialGrid(surfacedUnits) {
-    for (let i = 0; i < this.gridUsed.length; i++) {
-      this.gridBuckets[this.gridUsed[i]].length = 0;
-    }
-    this.gridUsed.length = 0;
-
-    for (let i = 0; i < surfacedUnits.length; i++) {
-      const u = surfacedUnits[i];
-      const idx = this.cellIndex(u.x, u.z);
-      const bucket = this.gridBuckets[idx];
-      if (bucket.length === 0) this.gridUsed.push(idx);
-      bucket.push(u);
-    }
-  }
-
-  forEachNearby(x, z, radius, fn) {
-    const cMin = Math.max(0, Math.floor((x - radius + ARENA.HALF_W) / GRID_CELL) + 1);
-    const cMax = Math.min(GRID_COLS - 1, Math.floor((x + radius + ARENA.HALF_W) / GRID_CELL) + 1);
-    const rMin = Math.max(0, Math.floor((z - radius + ARENA.HALF_D) / GRID_CELL) + 1);
-    const rMax = Math.min(GRID_ROWS - 1, Math.floor((z + radius + ARENA.HALF_D) / GRID_CELL) + 1);
-    const rSq = radius * radius;
-    for (let r = rMin; r <= rMax; r++) {
-      const rowOff = r * GRID_COLS;
-      for (let c = cMin; c <= cMax; c++) {
-        const bucket = this.gridBuckets[rowOff + c];
-        for (let i = 0; i < bucket.length; i++) {
-          const other = bucket[i];
-          const dx = other.x - x;
-          const dz = other.z - z;
-          if (dx * dx + dz * dz <= rSq) fn(other);
-        }
-      }
-    }
   }
 
   clearAll() {
-    for (const u of this.units) this.unitsGroup.remove(u.model.root);
-    for (const c of this.corpses) this.unitsGroup.remove(c.mesh);
+    for (const u of this.units) if (u.model) this.unitsGroup.remove(u.model.root);
+    for (const c of this.corpses) if (c.mesh) this.unitsGroup.remove(c.mesh);
     for (const n of this.nests) this.nestsGroup.remove(n.model.root);
     this.units = [];
     this.corpses = [];
@@ -182,12 +139,13 @@ export class BattleEngine {
     this.effects.clear();
     this.running = false;
     this.resetStats();
+    this.swarmRenderer.sync(this.units, this.corpses, 0, false, null);
   }
 
   clearTeam(teamId) {
     for (let i = this.units.length - 1; i >= 0; i--) {
       if (this.units[i].team === teamId) {
-        this.unitsGroup.remove(this.units[i].model.root);
+        if (this.units[i].model) this.unitsGroup.remove(this.units[i].model.root);
         this.units.splice(i, 1);
       }
     }
@@ -202,26 +160,31 @@ export class BattleEngine {
     const cz = THREE.MathUtils.clamp(z, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
     const cy = getTerrainHeight(cx, cz);
 
-    const model = createUnitModel(type, teamId);
-    // When field is heavily populated (>300 units), skip shadow-casting on additional infantry to keep FPS silky
-    if (this.units.length > 300 && def.corpseMass <= 2.5) {
-      model.root.traverse((obj) => {
-        if (obj.isMesh) obj.castShadow = false;
-      });
-    }
+    const isInstanced = SWARM_TYPES.has(type);
     const facing = teamId === 'A' ? Math.PI / 2 : -Math.PI / 2;
-    model.root.position.set(cx, cy, cz);
-    model.root.rotation.y = facing;
+    let model = null;
 
-    const popScale = opts.instant ? 1 : 0.01;
-    model.root.scale.setScalar(popScale);
-    this.unitsGroup.add(model.root);
+    if (!isInstanced) {
+      model = createUnitModel(type, teamId);
+      // When field is heavily populated (>300 units), skip shadow-casting on additional infantry to keep FPS silky
+      if (this.units.length > 300 && def.corpseMass <= 2.5) {
+        model.root.traverse((obj) => {
+          if (obj.isMesh) obj.castShadow = false;
+        });
+      }
+      model.root.position.set(cx, cy, cz);
+      model.root.rotation.y = facing;
+      const popScale = opts.instant ? 1 : 0.01;
+      model.root.scale.setScalar(popScale);
+      this.unitsGroup.add(model.root);
+    }
 
     const unit = {
       id: this.nextId++,
       type,
       team: teamId,
       def,
+      isInstanced,
       x: cx,
       z: cz,
       vx: 0,
@@ -284,7 +247,7 @@ export class BattleEngine {
   removeUnitById(id) {
     const idx = this.units.findIndex((u) => u.id === id);
     if (idx === -1) return false;
-    this.unitsGroup.remove(this.units[idx].model.root);
+    if (this.units[idx].model) this.unitsGroup.remove(this.units[idx].model.root);
     this.units.splice(idx, 1);
     return true;
   }
@@ -297,7 +260,7 @@ export class BattleEngine {
       const dx = u.x - x;
       const dz = u.z - z;
       if (dx * dx + dz * dz <= radius * radius) {
-        this.unitsGroup.remove(u.model.root);
+        if (u.model) this.unitsGroup.remove(u.model.root);
         this.units.splice(i, 1);
         removed++;
       }
@@ -422,16 +385,21 @@ export class BattleEngine {
       if (u.burrowState === 'digging') continue;
       if (u.popProgress < 1) {
         u.popProgress = Math.min(1, u.popProgress + dt * 5.2);
-        const t = u.popProgress;
-        const s = t < 0.7 ? (t / 0.7) * 1.14 : 1.14 - ((t - 0.7) / 0.3) * 0.14;
-        u.model.root.scale.setScalar(Math.max(0.01, s));
+        if (u.model) {
+          const t = u.popProgress;
+          const s = t < 0.7 ? (t / 0.7) * 1.14 : 1.14 - ((t - 0.7) / 0.3) * 0.14;
+          u.model.root.scale.setScalar(Math.max(0.01, s));
+        }
       }
     }
 
     this.effects.update(dt);
     this.cameraShake = Math.max(0, this.cameraShake - dt * 2.8);
 
-    if (!this.running) return;
+    if (!this.running) {
+      this.swarmRenderer.sync(this.units, this.corpses, this.elapsed, false, null);
+      return;
+    }
 
     this.elapsed += dt;
 
@@ -493,7 +461,7 @@ export class BattleEngine {
         for (let i = 0; i < winners.length; i += step) {
           const w = winners[i];
           w.fleeTimer = 0;
-          if (w.model.parts.panicBadge) w.model.parts.panicBadge.visible = false;
+          if (w.model?.parts.panicBadge) w.model.parts.panicBadge.visible = false;
           this.effects.spawnVictoryConfetti(w.x, w.z, TEAMS[this.winner].colorInt, 9);
         }
       }
@@ -543,8 +511,11 @@ export class BattleEngine {
       u.vx *= damp;
       u.vz *= damp;
 
-      this.animateUnitModel(u, dt);
+      if (!u.isInstanced) this.animateUnitModel(u, dt);
     }
+
+    // Batch-sync ALL instanced swarm units (Ants, Rats, Zombies, Soldiers) in ~12 GPU draw calls!
+    this.swarmRenderer.sync(this.units, this.corpses, this.elapsed, this.finished, this.winner);
   }
 
   updateNests(dt) {
@@ -580,7 +551,7 @@ export class BattleEngine {
               u.x = THREE.MathUtils.clamp(n.x + Math.cos(ang) * r, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
               u.z = THREE.MathUtils.clamp(n.z + Math.sin(ang) * r, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
               u.burrowState = 'emerged';
-              u.model.root.visible = true;
+              if (u.model) u.model.root.visible = true;
               u.popProgress = 0.05;
               emergedCount++;
             }
@@ -651,7 +622,7 @@ export class BattleEngine {
       for (const u of this.units) {
         if (u.alive && u.homeNestId === nest.id && u.burrowState !== 'emerged') {
           u.burrowState = 'emerged';
-          u.model.root.visible = true;
+          if (u.model) u.model.root.visible = true;
           u.popProgress = 0.2;
           u.x = nest.x + (Math.random() - 0.5) * 2.2;
           u.z = nest.z + (Math.random() - 0.5) * 2.2;
@@ -677,14 +648,14 @@ export class BattleEngine {
       const nest = this.nests.find((n) => n.id === u.homeNestId && n.alive);
       if (!nest || nest.state === 'active') {
         u.burrowState = 'emerged';
-        u.model.root.visible = true;
+        if (u.model) u.model.root.visible = true;
       } else if (u.burrowState === 'to_nest') {
         const dx = nest.x - u.x;
         const dz = nest.z - u.z;
         const dist = Math.hypot(dx, dz) || 0.001;
         if (dist < 1.15) {
           u.burrowState = 'digging';
-          u.model.root.visible = false;
+          if (u.model) u.model.root.visible = false;
           this.effects.spawnDirtPuff(nest.x, nest.z, 0x9b6b43, 3);
         } else {
           const nx = dx / dist;
@@ -704,7 +675,7 @@ export class BattleEngine {
     if (u.burnTimer > 0) {
       u.burnTimer -= dt;
       u.burnTickTimer -= dt;
-      if (u.model.parts.fireAura) {
+      if (u.model?.parts.fireAura) {
         u.model.parts.fireAura.visible = true;
       }
       if (u.burnTickTimer <= 0) {
@@ -726,7 +697,7 @@ export class BattleEngine {
         this.damageUnit(u, 1.6, null, 0, 0, 0, { isFire: true });
         if (!u.alive) return;
       }
-    } else if (u.model.parts.fireAura && u.model.parts.fireAura.visible) {
+    } else if (u.model?.parts.fireAura && u.model.parts.fireAura.visible) {
       u.model.parts.fireAura.visible = false;
     }
 
@@ -734,7 +705,7 @@ export class BattleEngine {
     if (u.infectedByTeam) {
       u.infectedTimer -= dt;
       u.infectBubbleTimer -= dt;
-      if (u.model.parts.infectRing) {
+      if (u.model?.parts.infectRing) {
         u.model.parts.infectRing.visible = true;
         u.model.parts.infectRing.rotation.z += dt * 2.5;
       }
@@ -756,7 +727,7 @@ export class BattleEngine {
       }
       if (u.infectedTimer <= 0) {
         u.infectedByTeam = null;
-        if (u.model.parts.infectRing) u.model.parts.infectRing.visible = false;
+        if (u.model?.parts.infectRing) u.model.parts.infectRing.visible = false;
       }
     }
 
@@ -800,7 +771,7 @@ export class BattleEngine {
         if (u.fleeTimer <= 0) {
           u.fleeTimer = 0;
           u.rallyGrace = 3.2;
-          if (u.model.parts.panicBadge) u.model.parts.panicBadge.visible = false;
+          if (u.model?.parts.panicBadge) u.model.parts.panicBadge.visible = false;
         } else {
           this.updateFleeMovement(u, enemyUnits, dt);
           return;
@@ -809,7 +780,7 @@ export class BattleEngine {
         u.moraleCheckTimer -= dt;
         if (u.moraleCheckTimer <= 0) {
           u.moraleCheckTimer = 0.36 + Math.random() * 0.2;
-          this.evaluateMorale(u, allies, enemyUnits);
+          this.evaluateMorale(u);
           if (u.fleeTimer > 0) {
             this.updateFleeMovement(u, enemyUnits, dt);
             return;
@@ -818,7 +789,7 @@ export class BattleEngine {
       }
     } else if (u.fleeTimer > 0) {
       u.fleeTimer = 0;
-      if (u.model.parts.panicBadge) u.model.parts.panicBadge.visible = false;
+      if (u.model?.parts.panicBadge) u.model.parts.panicBadge.visible = false;
     }
 
     // Handle Modern Soldier active 3-round AR-15 burst
@@ -846,8 +817,8 @@ export class BattleEngine {
       // Clear any leftover battle panic/burn/red-eye states and celebrate!
       u.fleeTimer = 0;
       u.burnTimer = 0;
-      if (u.model.parts.panicBadge) u.model.parts.panicBadge.visible = false;
-      if (u.model.parts.fireAura) u.model.parts.fireAura.visible = false;
+      if (u.model?.parts.panicBadge) u.model.parts.panicBadge.visible = false;
+      if (u.model?.parts.fireAura) u.model.parts.fireAura.visible = false;
       if (u.type === 'rat') u.redEyesActive = false;
       u.walkPhase += dt * 11;
       return;
@@ -1324,7 +1295,7 @@ export class BattleEngine {
     }
     u.targetCorpseId = null;
 
-    if (u.model.parts.panicBadge) u.model.parts.panicBadge.visible = true;
+    if (u.model?.parts.panicBadge) u.model.parts.panicBadge.visible = true;
     this.stats.unitsRouted++;
 
     if (this.elapsed - this.lastFleeFeed[u.team] > 5.5) {
@@ -1335,16 +1306,17 @@ export class BattleEngine {
 
   updateFleeMovement(u, enemyUnits, dt) {
     let rx = 0, rz = 0;
-    for (const e of enemyUnits) {
+    this.forEachNearby(u.x, u.z, 10.0, (e) => {
+      if (e.team === u.team) return;
       const dx = u.x - e.x;
       const dz = u.z - e.z;
       const d = Math.hypot(dx, dz);
-      if (d < 10 && d > 0.01) {
+      if (d > 0.01) {
         const w = (e.def.power + 2) / (d * d + 0.5);
         rx += (dx / d) * w;
         rz += (dz / d) * w;
       }
-    }
+    });
 
     const edgeMarginX = ARENA.HALF_W - 4.0;
     const edgeMarginZ = ARENA.HALF_D - 3.5;
@@ -1450,7 +1422,7 @@ export class BattleEngine {
 
   deliverCorpseToNest(corpse, nest) {
     corpse.consumed = true;
-    this.unitsGroup.remove(corpse.mesh);
+    if (corpse.mesh) this.unitsGroup.remove(corpse.mesh);
     nest.biomass += corpse.biomass;
     nest.pulse = 1.0;
 
@@ -1480,7 +1452,7 @@ export class BattleEngine {
 
   fireSoldierBullet(u, target, isNest = false) {
     u.attackAnim = 1.0;
-    if (u.model.parts.muzzleFlash) u.model.parts.muzzleFlash.visible = true;
+    if (u.model?.parts.muzzleFlash) u.model.parts.muzzleFlash.visible = true;
 
     const sx = u.x + Math.sin(u.facing) * 0.62;
     const sz = u.z + Math.cos(u.facing) * 0.62;
@@ -1766,17 +1738,21 @@ export class BattleEngine {
       this.recordDrama(u.x, u.z, 'Fallen Cyclops!', 3.5);
     }
 
-    const mesh = u.model.root;
-    if (u.model.parts.baseRing) u.model.parts.baseRing.visible = false;
-    if (u.model.parts.panicBadge) u.model.parts.panicBadge.visible = false;
-    if (u.model.parts.fireAura) u.model.parts.fireAura.visible = false;
-    if (u.model.parts.muzzleFlash) u.model.parts.muzzleFlash.visible = false;
-    if (u.model.parts.infectRing) u.model.parts.infectRing.visible = Boolean(zombieTeam);
+    const mesh = u.model ? u.model.root : null;
+    if (u.model) {
+      if (u.model.parts.baseRing) u.model.parts.baseRing.visible = false;
+      if (u.model.parts.panicBadge) u.model.parts.panicBadge.visible = false;
+      if (u.model.parts.fireAura) u.model.parts.fireAura.visible = false;
+      if (u.model.parts.muzzleFlash) u.model.parts.muzzleFlash.visible = false;
+      if (u.model.parts.infectRing) u.model.parts.infectRing.visible = Boolean(zombieTeam);
+    }
 
     const corpse = {
       id: this.nextId++,
       type: u.type,
       team: u.team,
+      isInstanced: u.isInstanced,
+      facing: u.facing,
       x: u.x,
       z: u.z,
       vx: dirX * 2.2,
@@ -1795,13 +1771,13 @@ export class BattleEngine {
 
     this.corpses.push(corpse);
 
-    // Cap total resting corpses on the grass so huge 600-unit battles keep draw calls low!
+    // Cap total resting corpses on the grass so huge 1200-unit battles keep draw calls low!
     if (this.corpses.length > MAX_CORPSES) {
       const dropIdx = this.corpses.findIndex(
         (c) => c.carrierId === null && c.resurrectingForTeam === null && !c.consumed
       );
       if (dropIdx !== -1) {
-        this.unitsGroup.remove(this.corpses[dropIdx].mesh);
+        if (this.corpses[dropIdx].mesh) this.unitsGroup.remove(this.corpses[dropIdx].mesh);
         this.corpses.splice(dropIdx, 1);
       }
     }
@@ -1830,15 +1806,16 @@ export class BattleEngine {
       }
 
       const y = getTerrainHeight(c.x, c.z);
-      const lift = c.carrierId !== null ? 0.24 : 0.14;
-      c.mesh.position.set(c.x, y + lift, c.z);
-      // Tanks stay upright-tilted slightly when wrecked; organic miniatures tumble sideways
-      const tumbleAngle = c.type === 'tank' ? 0.22 : Math.PI * 0.47;
-      c.mesh.rotation.z = c.tumble * tumbleAngle * c.tumbleAxis;
+      if (c.mesh) {
+        const lift = c.carrierId !== null ? 0.24 : 0.14;
+        c.mesh.position.set(c.x, y + lift, c.z);
+        const tumbleAngle = c.type === 'tank' ? 0.22 : Math.PI * 0.47;
+        c.mesh.rotation.z = c.tumble * tumbleAngle * c.tumbleAxis;
+      }
 
       if (c.resurrectingForTeam) {
         c.resurrectTimer -= dt;
-        c.mesh.position.x += Math.sin(c.age * 45) * 0.05;
+        if (c.mesh) c.mesh.position.x += Math.sin(c.age * 45) * 0.05;
         if (Math.random() < dt * 8) {
           this.effects.spawnParticle(
             c.x + (Math.random() - 0.5) * 0.5,
@@ -1856,7 +1833,7 @@ export class BattleEngine {
         }
         if (c.resurrectTimer <= 0) {
           const zTeam = c.resurrectingForTeam;
-          this.unitsGroup.remove(c.mesh);
+          if (c.mesh) this.unitsGroup.remove(c.mesh);
           this.corpses.splice(i, 1);
 
           const spawnCount = c.type === 'trex' || c.type === 'cyclops' ? 3 : c.type === 'ape' ? 2 : 1;
@@ -1880,9 +1857,9 @@ export class BattleEngine {
 
       if (c.carrierId === null && c.age > 20) {
         const shrink = Math.max(0.01, 1 - (c.age - 20) / 1.5);
-        c.mesh.scale.setScalar(shrink);
+        if (c.mesh) c.mesh.scale.setScalar(shrink);
         if (c.age > 21.5) {
-          this.unitsGroup.remove(c.mesh);
+          if (c.mesh) this.unitsGroup.remove(c.mesh);
           this.corpses.splice(i, 1);
         }
       }

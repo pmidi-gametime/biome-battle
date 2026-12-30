@@ -12,8 +12,8 @@ export class CameraDirector {
     this.mode = 'plan'; // 'plan' | 'battle'
     this.preset = 'auto'; // 'auto' | 'wide' | 'action' | 'hero' | 'overhead'
 
-    this.pos = new THREE.Vector3(0, 46.5, 41.0);
-    this.look = new THREE.Vector3(0, 0, 9.2);
+    this.pos = new THREE.Vector3(0, 68.0, 60.0);
+    this.look = new THREE.Vector3(0, 0, 12.8);
     this.desiredPos = this.pos.clone();
     this.desiredLook = this.look.clone();
 
@@ -44,10 +44,10 @@ export class CameraDirector {
   }
 
   update(dt, engine) {
-    // Unified Planning mode: pulled slightly back & framed upward so entire diorama fits cleanly above the larger edge-to-edge unit bar
+    // Unified Planning mode: pulled back cleanly so the expanded 72x48 tabletop diorama sits above the edge-to-edge unit bar
     if (this.mode === 'plan') {
-      this.desiredPos.set(0, 46.5, 41.0);
-      this.desiredLook.set(0, 0, 9.2);
+      this.desiredPos.set(0, 68.0, 60.0);
+      this.desiredLook.set(0, 0, 12.8);
       this.applySmoothing(dt, 4.0, 0);
       return;
     }
@@ -56,14 +56,13 @@ export class CameraDirector {
     const tel = engine.getBroadcastTelemetry();
     this.driftTime += dt;
 
-    // Gentle side-to-side pendulum sway (stays on front side of diorama, never spins wildly!)
-    const gentleSwayX = Math.sin(this.driftTime * 0.18) * 4.5;
+    const gentleSwayX = Math.sin(this.driftTime * 0.18) * 5.8;
 
     // Victory celebratory high view gently framed on survivors
     if (engine.finished) {
-      const focusX = THREE.MathUtils.clamp(tel.center.x * 0.55, -10, 10);
-      const focusZ = THREE.MathUtils.clamp(tel.center.z * 0.55, -6, 6);
-      this.desiredPos.set(focusX + gentleSwayX * 0.9, 24.5, focusZ + 25.5);
+      const focusX = THREE.MathUtils.clamp(tel.center.x * 0.6, -16, 16);
+      const focusZ = THREE.MathUtils.clamp(tel.center.z * 0.6, -10, 10);
+      this.desiredPos.set(focusX + gentleSwayX * 0.85, 29.0, focusZ + 30.0);
       this.desiredLook.set(focusX, 0.8, focusZ);
       this.statusLabel = 'Battle Complete';
       this.applySmoothing(dt, 1.8, 0);
@@ -71,23 +70,23 @@ export class CameraDirector {
     }
 
     if (this.preset === 'wide') {
-      this.desiredPos.set(gentleSwayX * 0.45, 31.0, 34.0);
-      this.desiredLook.set(0, 0.3, 0.8);
+      this.desiredPos.set(gentleSwayX * 0.5, 45.0, 49.0);
+      this.desiredLook.set(0, 0.3, 1.2);
       this.applySmoothing(dt, 2.0, engine.cameraShake * 0.12);
       return;
     }
 
     if (this.preset === 'overhead') {
-      this.desiredPos.set(tel.center.x * 0.25, 41.0, tel.center.z * 0.25 + 4.0);
+      this.desiredPos.set(tel.center.x * 0.25, 58.0, tel.center.z * 0.25 + 6.0);
       this.desiredLook.set(tel.center.x * 0.25, 0, tel.center.z * 0.25);
       this.applySmoothing(dt, 2.4, engine.cameraShake * 0.08);
       return;
     }
 
     if (this.preset === 'action') {
-      const fx = THREE.MathUtils.clamp(tel.hotspot.x, -15, 15);
-      const fz = THREE.MathUtils.clamp(tel.hotspot.z, -10, 10);
-      this.desiredPos.set(fx + gentleSwayX * 0.75, 18.5, fz + 20.5);
+      const fx = THREE.MathUtils.clamp(tel.hotspot.x, -22, 22);
+      const fz = THREE.MathUtils.clamp(tel.hotspot.z, -14, 14);
+      this.desiredPos.set(fx + gentleSwayX * 0.75, 21.0, fz + 23.0);
       this.desiredLook.set(fx, 0.8, fz);
       this.applySmoothing(dt, 1.9, engine.cameraShake * 0.18);
       return;
@@ -98,28 +97,26 @@ export class CameraDirector {
       const targetZ = tel.hero ? tel.hero.z : tel.hotspot.z;
       const targetH = tel.hero ? tel.hero.def.height * 0.55 : 1.0;
       const floor = getTerrainHeight(
-        THREE.MathUtils.clamp(targetX, -23, 23),
-        THREE.MathUtils.clamp(targetZ, -15, 15)
+        THREE.MathUtils.clamp(targetX, -35, 35),
+        THREE.MathUtils.clamp(targetZ, -23, 23)
       );
       this.desiredPos.set(
-        THREE.MathUtils.clamp(targetX + gentleSwayX * 0.8, -26, 26),
-        Math.max(floor + 9.5, 11.5),
-        THREE.MathUtils.clamp(targetZ + 15.5, -18, 28)
+        THREE.MathUtils.clamp(targetX + gentleSwayX * 0.8, -38, 38),
+        Math.max(floor + 10.0, 12.0),
+        THREE.MathUtils.clamp(targetZ + 16.5, -24, 38)
       );
       this.desiredLook.set(targetX, floor + targetH, targetZ);
       this.applySmoothing(dt, 2.2, engine.cameraShake * 0.22);
       return;
     }
 
-    // --- DEFAULT AUTO: CALM HIGH-LEVEL OVERVIEW THAT TRACKS ALL THE ACTION ---
-    // Blend army center + combat hotspot, dynamically adjusting zoom gently based on army spread
-    const focusX = THREE.MathUtils.clamp(tel.center.x * 0.55 + tel.hotspot.x * 0.45, -12, 12);
-    const focusZ = THREE.MathUtils.clamp(tel.center.z * 0.55 + tel.hotspot.z * 0.45, -7, 7);
+    // --- DEFAULT AUTO: CALM HIGH-LEVEL OVERVIEW THAT FRAMES THE EXPANDED PLAINS ---
+    const focusX = THREE.MathUtils.clamp(tel.center.x * 0.55 + tel.hotspot.x * 0.45, -18, 18);
+    const focusZ = THREE.MathUtils.clamp(tel.center.z * 0.55 + tel.hotspot.z * 0.45, -12, 12);
 
-    // Stay comfortably high (height 23..32, distance 24..33) so the full clash stays clearly visible
-    const spreadT = THREE.MathUtils.clamp((tel.spread - 10) / 24, 0, 1);
-    const camHeight = THREE.MathUtils.lerp(22.5, 31.5, spreadT);
-    const camDistZ = THREE.MathUtils.lerp(23.5, 32.0, spreadT);
+    const spreadT = THREE.MathUtils.clamp((tel.spread - 12) / 38, 0, 1);
+    const camHeight = THREE.MathUtils.lerp(25.0, 44.0, spreadT);
+    const camDistZ = THREE.MathUtils.lerp(26.5, 45.0, spreadT);
 
     this.desiredPos.set(focusX + gentleSwayX, camHeight, focusZ + camDistZ);
     this.desiredLook.set(focusX, 0.5, focusZ);

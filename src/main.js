@@ -18,7 +18,7 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.4, 260);
+const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.4, 380);
 
 const diorama = createPlainsDiorama(scene);
 const sound = new SoundSynth();
