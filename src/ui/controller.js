@@ -14,6 +14,7 @@ const UNIT_ICONS = {
   rat: '🐀',
   ape: '🦍',
   bush_baby: '🐒',
+  elephant: '🐘',
   roman: '🛡️',
   roman_spearman: '🔱',
   soldier: '🪖',

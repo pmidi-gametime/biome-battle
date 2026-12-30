@@ -1413,6 +1413,15 @@ export class BattleEngine {
             false
           );
         }
+      } else if (u.type === 'elephant') {
+        // Thundering Elephant Charge momentum!
+        u.chargeMomentum = Math.min(1, u.chargeMomentum + dt * 0.55);
+        moveSpeed *= 1 + u.chargeMomentum * 0.4;
+        u.stepTimer -= dt;
+        if (u.stepTimer <= 0) {
+          u.stepTimer = 0.48;
+          this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.14, u.z, 0xd9c293, 3);
+        }
       } else if (u.type === 'cat' && u.corneredFuryTimer > 0) {
         moveSpeed *= 1.25;
       } else if (u.type === 'bush_baby' && dist <= u.def.pounceRange && u.attackTimer <= 0.15) {
@@ -1823,7 +1832,15 @@ export class BattleEngine {
     const hpRatio = u.hp / u.maxHp;
     let shouldFlee = false;
 
-    if (u.type === 'trex' || u.type === 'cyclops') {
+    // Classic charm: Elephants get spooked if swarmed by tiny Rats!
+    if (u.type === 'elephant') {
+      let nearbyRats = 0;
+      this.forEachNearby(u.x, u.z, 5.2, (other) => {
+        if (other.team !== u.team && other.type === 'rat') nearbyRats++;
+      });
+      if (nearbyRats >= 5) shouldFlee = true;
+      else shouldFlee = hpRatio < 0.3 && enemyPower > allyPower * 1.5 && enemyCount >= 4;
+    } else if (u.type === 'trex' || u.type === 'cyclops') {
       shouldFlee = hpRatio < 0.28 && enemyPower > allyPower * 1.45 && enemyCount >= 4;
     } else if (u.type === 'roman' && u.shieldWallActive) {
       // Disciplined Roman shield wall resists panic much better!
@@ -2096,6 +2113,39 @@ export class BattleEngine {
       return;
     }
 
+    // ELEPHANT THUNDERING TUSK CHARGE & TRUNK SWEEP AoE!
+    if (u.type === 'elephant') {
+      const isCharge = u.chargeMomentum > 0.45;
+      const baseDmg = isCharge ? u.def.chargeDamage : u.def.damage;
+      this.effects.spawnStompWave(u.x + nx * 1.5, u.z + nz * 1.5, u.def.cleaveRadius);
+      if (isCharge) this.effects.sound.playTrumpet();
+      this.cameraShake = Math.min(1, this.cameraShake + (isCharge ? 0.45 : 0.25));
+
+      if (targetIsNest) {
+        this.damageNest(target, baseDmg * 1.25, u);
+      }
+
+      for (const e of enemyUnits) {
+        const dx = e.x - u.x;
+        const dz = e.z - u.z;
+        const d = Math.hypot(dx, dz) || 0.01;
+        if (d <= u.def.cleaveRadius + e.def.radius) {
+          const mult = u.def.multipliers[e.type] || 1;
+          this.damageUnit(e, baseDmg * mult, u, dx / d, dz / d, u.def.knockback, { isExplosive: true });
+        }
+      }
+      for (let i = this.terrain.length - 1; i >= 0; i--) {
+        const t = this.terrain[i];
+        if (!t.alive || (t.type !== 'wall' && t.type !== 'tree')) continue;
+        if (Math.hypot(t.x - u.x, t.z - u.z) <= u.def.cleaveRadius + t.radius) {
+          this.damageTerrain(t, baseDmg * 1.15, false);
+        }
+      }
+      this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} Elephant Tusk Charge!`, 2.8, u.id);
+      u.chargeMomentum = 0;
+      return;
+    }
+
     // APE POWERHOUSE GROUND-POUND SMASH!
     if (u.type === 'ape') {
       this.effects.spawnStompWave(u.x + nx * 0.9, u.z + nz * 0.9, u.def.smashRadius);
@@ -2201,6 +2251,7 @@ export class BattleEngine {
           attacker.type === 'trex' ||
           attacker.type === 'cyclops' ||
           attacker.type === 'ape' ||
+          attacker.type === 'elephant' ||
           attacker.type === 'tank' ||
           attacker.type === 'mage' ||
           attacker.type === 'terminator');
@@ -2480,7 +2531,7 @@ export class BattleEngine {
       u.type === 'tank' ? 0.025 :
       u.type === 'bush_baby' ? 0.42 :
       u.type === 'ant' || u.type === 'rat' ? 0.06 :
-      u.type === 'trex' || u.type === 'cyclops' || u.type === 'ape' ? 0.14 :
+      u.type === 'trex' || u.type === 'cyclops' || u.type === 'ape' || u.type === 'elephant' ? 0.14 :
       u.type === 'unicorn' || u.type === 'cat' ? 0.16 : 0.09;
     const panicBoost = u.fleeTimer > 0 ? 1.45 : 1.0;
     const hop = Math.abs(Math.sin(u.walkPhase)) * hopAmp * panicBoost;
@@ -2662,6 +2713,24 @@ export class BattleEngine {
         parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.35;
         parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.35;
       }
+    } else if (u.type === 'elephant') {
+      parts.body.position.z = atkArc * 0.45;
+      parts.body.rotation.x = -atkArc * 0.16;
+      if (parts.head) parts.head.rotation.x = -atkArc * 0.32 + u.chargeMomentum * 0.18;
+      if (parts.trunk) parts.trunk.rotation.x = -atkArc * 1.25 + Math.sin(u.walkPhase * 0.7) * 0.16;
+      if (parts.ears) {
+        const flap = 0.25 + atkArc * 0.55 + u.chargeMomentum * 0.25 + Math.sin(u.walkPhase) * 0.14;
+        parts.ears[0].rotation.y = -flap;
+        parts.ears[1].rotation.y = flap;
+      }
+      if (parts.legs) {
+        const s = Math.sin(u.walkPhase) * 0.36;
+        parts.legs[0].rotation.x = s;
+        parts.legs[1].rotation.x = -s;
+        parts.legs[2].rotation.x = -s;
+        parts.legs[3].rotation.x = s;
+      }
+      if (parts.tail) parts.tail.rotation.z = Math.sin(u.walkPhase) * 0.35;
     } else if (u.type === 'bush_baby') {
       parts.body.position.z = atkArc * 0.35;
       parts.body.position.y = atkArc * 0.46;
@@ -2845,6 +2914,15 @@ export class BattleEngine {
     } else if (u.type === 'rat') {
       if (parts.eyeMat) parts.eyeMat.color.setHex(0x1a1c22);
       if (parts.tail) parts.tail.rotation.y = Math.sin(phase * 2.0) * 0.65;
+    } else if (u.type === 'elephant') {
+      parts.body.rotation.x = -0.14 - bounce * 0.12;
+      if (parts.head) parts.head.rotation.x = -0.25;
+      if (parts.trunk) parts.trunk.rotation.x = -1.65 - bounce * 0.45;
+      if (parts.ears) {
+        const flap = 0.3 + bounce * 0.75;
+        parts.ears[0].rotation.y = -flap;
+        parts.ears[1].rotation.y = flap;
+      }
     } else if (u.type === 'bush_baby') {
       root.position.y = baseY + bounce * 0.85;
       if (parts.tail) parts.tail.rotation.z = Math.sin(phase * 2.0) * 0.6;

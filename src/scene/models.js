@@ -462,6 +462,130 @@ export function createUnitModel(type, teamId) {
     parts.head = head;
     parts.legs = legs;
     parts.tail = tail;
+  } else if (type === 'elephant') {
+    const base = makeBaseRing(1.52, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const skinMat = toyMat(0x88919c, 0.62, 0.03);
+    const earInnerMat = toyMat(0xbfa4aa, 0.65, 0.02);
+    const ivoryMat = toyMat(0xfff7e2, 0.28, 0.08);
+    const goldMat = toyMat(0xe5b842, 0.28, 0.45);
+    const eyeMat = toyMat(0x1b1e24, 0.2, 0.1);
+
+    // 4 thick sturdy pillar legs
+    const legs = [];
+    for (const [lx, lz] of [[-0.54, 0.72], [0.54, 0.72], [-0.54, -0.72], [0.54, -0.72]]) {
+      const legGroup = new THREE.Group();
+      legGroup.position.set(lx, 1.0, lz);
+      const legMesh = new THREE.Mesh(GEO.cyl, skinMat);
+      legMesh.scale.set(0.28, 1.02, 0.28);
+      legMesh.position.y = -0.48;
+      const foot = new THREE.Mesh(GEO.cyl, ivoryMat);
+      foot.scale.set(0.29, 0.12, 0.29);
+      foot.position.y = -0.94;
+      legGroup.add(legMesh, foot);
+      body.add(legGroup);
+      legs.push(legGroup);
+    }
+
+    // Massive rounded elephant barrel body
+    const torso = new THREE.Mesh(GEO.sphere, skinMat);
+    torso.scale.set(1.12, 1.06, 1.48);
+    torso.position.set(0, 1.62, -0.04);
+    body.add(torso);
+
+    // Royal team-colored saddle cloth + golden trim
+    const saddle = new THREE.Mesh(GEO.box, teamMat);
+    saddle.scale.set(1.85, 0.72, 1.18);
+    saddle.position.set(0, 2.02, -0.05);
+    body.add(saddle);
+
+    const trim = new THREE.Mesh(GEO.box, goldMat);
+    trim.scale.set(1.9, 0.14, 1.24);
+    trim.position.set(0, 1.68, -0.05);
+    body.add(trim);
+
+    // Huge Expressive Elephant Head + Flapping Fan Ears + Ivory Tusks + Articulated Trunk!
+    const head = new THREE.Group();
+    head.position.set(0, 2.05, 1.28);
+    body.add(head);
+
+    const skull = new THREE.Mesh(GEO.sphere, skinMat);
+    skull.scale.set(0.76, 0.78, 0.72);
+    head.add(skull);
+
+    // Team forehead war-crest medallion
+    const crest = new THREE.Mesh(GEO.sphereLow, teamMat);
+    crest.scale.set(0.22, 0.28, 0.12);
+    crest.position.set(0, 0.34, 0.65);
+    head.add(crest);
+
+    // Eyes
+    for (const side of [-1, 1]) {
+      const eye = new THREE.Mesh(GEO.sphereLow, eyeMat);
+      eye.scale.setScalar(0.095);
+      eye.position.set(side * 0.56, 0.12, 0.44);
+      head.add(eye);
+    }
+
+    // Two Giant Floppy Fan Ears!
+    const ears = [];
+    for (const side of [-1, 1]) {
+      const earPivot = new THREE.Group();
+      earPivot.position.set(side * 0.66, 0.14, -0.06);
+      const earMesh = new THREE.Mesh(GEO.sphere, skinMat);
+      earMesh.scale.set(0.54, 0.74, 0.14);
+      earMesh.position.set(side * 0.34, -0.08, -0.05);
+      const earInner = new THREE.Mesh(GEO.sphereLow, earInnerMat);
+      earInner.scale.set(0.36, 0.5, 0.08);
+      earInner.position.set(side * 0.32, -0.08, 0.04);
+      earPivot.add(earMesh, earInner);
+      earPivot.rotation.y = side * -0.25;
+      head.add(earPivot);
+      ears.push(earPivot);
+    }
+
+    // Two Gleaming Sweeping Ivory Tusks!
+    for (const side of [-1, 1]) {
+      const tusk = new THREE.Mesh(GEO.cone, ivoryMat);
+      tusk.scale.set(0.11, 0.92, 0.11);
+      tusk.position.set(side * 0.36, -0.34, 0.68);
+      tusk.rotation.x = 1.18;
+      tusk.rotation.z = side * -0.22;
+      head.add(tusk);
+    }
+
+    // Articulated Curved Elephant Trunk!
+    const trunk = new THREE.Group();
+    trunk.position.set(0, -0.14, 0.64);
+    head.add(trunk);
+
+    const tr1 = new THREE.Mesh(GEO.capsule, skinMat);
+    tr1.scale.set(0.32, 0.66, 0.32);
+    tr1.position.set(0, -0.4, 0.12);
+    tr1.rotation.x = 0.24;
+    const tr2 = new THREE.Mesh(GEO.capsule, skinMat);
+    tr2.scale.set(0.24, 0.56, 0.24);
+    tr2.position.set(0, -0.94, 0.32);
+    tr2.rotation.x = 0.62;
+    trunk.add(tr1, tr2);
+
+    // Cute swishing tufted tail
+    const tail = new THREE.Group();
+    tail.position.set(0, 1.52, -1.44);
+    body.add(tail);
+    const tailRod = new THREE.Mesh(GEO.cyl, skinMat);
+    tailRod.scale.set(0.06, 0.72, 0.06);
+    tailRod.position.set(0, -0.32, -0.1);
+    tailRod.rotation.x = 0.28;
+    tail.add(tailRod);
+
+    parts.head = head;
+    parts.ears = ears;
+    parts.trunk = trunk;
+    parts.legs = legs;
+    parts.tail = tail;
   } else if (type === 'roman') {
     const base = makeBaseRing(0.5, teamId);
     root.add(base);
@@ -1528,7 +1652,7 @@ export function createUnitModel(type, teamId) {
   );
   infectRing.rotation.x = Math.PI / 2;
   const ringScale =
-    type === 'trex' ? 1.85 : type === 'cyclops' || type === 'tank' ? 1.65 :
+    type === 'trex' ? 1.85 : type === 'cyclops' || type === 'tank' || type === 'elephant' ? 1.65 :
     type === 'ape' ? 1.05 : type === 'unicorn' ? 0.92 :
     type === 'ant' || type === 'rat' ? 0.45 : 0.62;
   infectRing.scale.set(ringScale, ringScale, ringScale);
@@ -1552,6 +1676,7 @@ export function createUnitModel(type, teamId) {
   panicBadge.add(panicStem, panicDot);
   const badgeY =
     type === 'trex' ? 4.35 : type === 'cyclops' ? 4.15 :
+    type === 'elephant' ? 3.35 :
     type === 'ape' ? 2.65 : type === 'unicorn' ? 2.45 :
     type === 'cat' ? 1.25 : type === 'ant' || type === 'rat' ? 0.92 : 1.95;
   panicBadge.position.y = badgeY;
@@ -1563,7 +1688,7 @@ export function createUnitModel(type, teamId) {
   // Animated 3D Flame Aura shown when a unit is caught on fire by a Flamethrower!
   const fireAura = new THREE.Group();
   const fScale =
-    type === 'trex' || type === 'cyclops' ? 1.8 :
+    type === 'trex' || type === 'cyclops' || type === 'elephant' ? 1.8 :
     type === 'tank' ? 1.55 :
     type === 'ape' || type === 'unicorn' ? 1.1 :
     type === 'ant' || type === 'rat' ? 0.55 : 0.82;

@@ -183,6 +183,37 @@ export const UNIT_DEFS = {
     weakAgainst: 'Flamethrowers, Tanks, Roman Walls & Giants',
     multipliers: { elf_archer: 1.45, mage: 1.5, soldier: 1.25, rat: 1.3 },
   },
+  elephant: {
+    id: 'elephant',
+    name: 'Elephant',
+    singular: 'Elephant',
+    category: 'animals',
+    categoryLabel: 'Animals',
+    role: 'Colossus • Tusk Charge',
+    power: 24,
+    hp: 520,
+    speed: 3.5,
+    radius: 1.55,
+    height: 2.75,
+    attackRange: 2.7,
+    damage: 64,
+    chargeDamage: 96,
+    cleaveRadius: 3.5,
+    attackCooldown: 1.32,
+    knockback: 14.5,
+    corpseMass: 6.5,
+    biomassValue: 6,
+    organic: true,
+    canFlee: true,
+    brushSpacing: 4.5,
+    brushCluster: [1, 1, 1],
+    brushSpread: [0.0, 0.0, 0.0],
+    accent: '#7d8691',
+    shortDesc: 'Thundering war elephant whose sweeping tusks & trunk smash through Roman walls and send whole squads flying!',
+    strongAgainst: 'Roman Shield Walls, Zombies, Unicorns, Walls & Clusters',
+    weakAgainst: 'Elf Archers, Flamethrowers, T-Rex & tiny Rats!',
+    multipliers: { roman: 1.45, roman_spearman: 1.35, zombie: 1.35, unicorn: 1.3, soldier: 1.25 },
+  },
 
   // ================= ARMY =================
   roman: {
@@ -562,7 +593,7 @@ export const UNIT_DEFS = {
 };
 
 export const ACTIVE_UNIT_ORDER = [
-  'ant', 'cat', 'rat', 'ape', 'bush_baby',
+  'ant', 'cat', 'rat', 'ape', 'bush_baby', 'elephant',
   'roman', 'roman_spearman', 'soldier', 'flamethrower', 'tank', 'terminator',
   'trex', 'unicorn', 'zombie', 'cyclops', 'elf_archer', 'mage',
 ];
