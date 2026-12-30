@@ -441,9 +441,11 @@ html, body {
 
 .floating-start {
   pointer-events: auto;
-  padding: 12px 30px;
-  font-size: 15px;
+  padding: 16px 46px;
+  font-size: 19px;
+  letter-spacing: 0.7px;
   border-radius: 999px;
+  box-shadow: 0 6px 0 #1d7036, 0 12px 26px rgba(56, 168, 92, 0.42);
 }
 
 .dock-surface {
