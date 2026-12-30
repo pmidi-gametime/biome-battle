@@ -118,7 +118,7 @@ function newBattle() {
   setPhase('plan');
 }
 
-const unitThumbnails = generateUnitThumbnails(160);
+const unitThumbnails = generateUnitThumbnails(200);
 
 ui = new UIController({
   onToggleMute: (m) => sound.setMuted(m),
@@ -208,7 +208,10 @@ function applyBrushAt(point, isInitialClick) {
     const tdef = TERRAIN_DEFS[ui.selectedTerrain];
     if (!tdef) return;
     const x = THREE.MathUtils.clamp(point.x, -ARENA.HALF_W + 1.8, ARENA.HALF_W - 1.8);
-    let rotY = ui.selectedTerrain === 'wall' ? Math.PI / 2 : Math.random() * Math.PI * 2;
+    let rotY =
+      ui.selectedTerrain === 'wall' ? Math.PI / 2 :
+      ui.selectedTerrain === 'fort' || ui.selectedTerrain === 'outpost' ? 0 :
+      Math.random() * Math.PI * 2;
     if (!isInitialClick && lastStrokePos) {
       const dx = x - lastStrokePos.x;
       const dz = z - lastStrokePos.z;
@@ -460,10 +463,15 @@ function animate(now) {
   engine.update(simDt);
   director.update(rawDt, engine);
 
-  // Keep Ant Hill 3D health bars cleanly facing the broadcast camera
+  // Keep Ant Hill & Outpost 3D health bars cleanly facing the broadcast camera
   for (const n of engine.nests) {
     if (n.alive && n.model.hpBarGroup.visible) {
       n.model.hpBarGroup.lookAt(camera.position);
+    }
+  }
+  for (const t of engine.terrain) {
+    if (t.alive && t.model.hpBarGroup && t.model.hpBarGroup.visible) {
+      t.model.hpBarGroup.lookAt(camera.position);
     }
   }
 

@@ -175,6 +175,9 @@ export class BattleEngine {
       alive: true,
       burning: false,
       burnTimer: 0,
+      owner: null,
+      captureProgress: 0,
+      occupants: [],
       model,
     };
     this.terrain.push(feat);
@@ -272,6 +275,11 @@ export class BattleEngine {
       burstTimer: 0,
       burstTargetId: null,
       burstTargetIsNest: false,
+      burstTargetIsOutpost: false,
+      // Outpost garrisoning
+      garrisonOutpostId: null,
+      garrisonSlot: 0,
+      yOffset: 0,
       // Unicorn charge
       chargeMomentum: 0,
       // Zombie infection
@@ -303,6 +311,7 @@ export class BattleEngine {
       stepTimer: Math.random() * 0.4,
       targetId: null,
       targetIsNest: false,
+      targetIsOutpost: false,
       retargetTimer: Math.random() * 0.2,
     };
 
@@ -480,7 +489,6 @@ export class BattleEngine {
     this.elapsed += dt;
 
     this.updateNests(dt);
-    this.updateTerrain(dt);
     this.updateCorpses(dt);
 
     // Prune dead units once per frame so this.units only holds living units (keeps cap & loops tight!)
@@ -569,8 +577,14 @@ export class BattleEngine {
     const allSurfaced = surfaceA.concat(surfaceB);
     this.rebuildSpatialGrid(allSurfaced);
 
-    // Refresh terrain-aware flow fields (rebuilds immediately when walls/trees break, otherwise every 0.34s)
-    this.nav.update(dt, this.terrain, surfaceA, surfaceB, nestsA, nestsB);
+    // Update burning trees, Fort capture zones & Outpost garrisons/HP bars
+    this.updateTerrain(dt);
+
+    const outpostsA = this.terrain.filter((t) => t.alive && t.type === 'outpost' && t.owner === 'A' && t.occupants.length > 0);
+    const outpostsB = this.terrain.filter((t) => t.alive && t.type === 'outpost' && t.owner === 'B' && t.occupants.length > 0);
+
+    // Refresh terrain-aware flow fields (include enemy-occupied Outposts as attackable goals!)
+    this.nav.update(dt, this.terrain, surfaceA, surfaceB, nestsA.concat(outpostsA), nestsB.concat(outpostsB));
 
     this.hotspots = [];
     for (const u of this.units) {
@@ -578,7 +592,8 @@ export class BattleEngine {
       const allies = u.team === 'A' ? surfaceA : surfaceB;
       const enemyUnits = u.team === 'A' ? surfaceB : surfaceA;
       const enemyNests = u.team === 'A' ? nestsB : nestsA;
-      this.updateUnit(u, allies, enemyUnits, enemyNests, dt, foragingCounts, antTotals, ratCounts);
+      const enemyOutposts = u.team === 'A' ? outpostsB : outpostsA;
+      this.updateUnit(u, allies, enemyUnits, enemyNests, enemyOutposts, dt, foragingCounts, antTotals, ratCounts);
     }
 
     this.applySeparation(allSurfaced, dt);
@@ -586,8 +601,10 @@ export class BattleEngine {
 
     for (const u of this.units) {
       if (!u.alive || u.burrowState === 'digging') continue;
-      u.x = THREE.MathUtils.clamp(u.x + u.vx * dt, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
-      u.z = THREE.MathUtils.clamp(u.z + u.vz * dt, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
+      if (!u.garrisonOutpostId) {
+        u.x = THREE.MathUtils.clamp(u.x + u.vx * dt, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
+        u.z = THREE.MathUtils.clamp(u.z + u.vz * dt, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
+      }
       const damp = Math.exp(-7.5 * dt);
       u.vx *= damp;
       u.vz *= damp;
@@ -599,10 +616,191 @@ export class BattleEngine {
     this.swarmRenderer.sync(this.units, this.corpses, this.elapsed, this.finished, this.winner);
   }
 
+  canUseOutpost(u) {
+    // Any ranged unit EXCEPT Tanks & Cyclopses can climb into an Outpost for 2x attack range!
+    return (
+      u.type === 'elf_archer' ||
+      u.type === 'mage' ||
+      u.type === 'soldier' ||
+      u.type === 'roman_spearman' ||
+      u.type === 'flamethrower' ||
+      u.type === 'terminator'
+    );
+  }
+
+  getOutpostSlotOffset(slot) {
+    const slots = [
+      [-1.05, -1.02],
+      [0.0, -1.08],
+      [1.05, -1.02],
+      [1.08, 0.0],
+      [1.05, 1.02],
+      [0.0, 1.08],
+      [-1.05, 1.02],
+      [-1.08, 0.0],
+      [-0.42, -0.35],
+      [0.42, 0.35],
+    ];
+    return slots[slot % slots.length];
+  }
+
+  tryBoardOutpost(u, outpost) {
+    if (!outpost || !outpost.alive || outpost.type !== 'outpost') return false;
+    if (outpost.owner && outpost.owner !== u.team) return false;
+    const maxCap = outpost.def.maxOccupants || 10;
+    if (outpost.occupants.length >= maxCap) return false;
+
+    // Pick first unused deck slot 0..9
+    const usedSlots = new Set();
+    for (const occId of outpost.occupants) {
+      const member = this.units.find((item) => item.id === occId && item.alive);
+      if (member) usedSlots.add(member.garrisonSlot);
+    }
+    let freeSlot = 0;
+    while (usedSlots.has(freeSlot) && freeSlot < maxCap) freeSlot++;
+
+    outpost.owner = u.team;
+    outpost.occupants.push(u.id);
+    u.garrisonOutpostId = outpost.id;
+    u.garrisonSlot = freeSlot;
+    u.yOffset = outpost.def.deckHeight || 3.1;
+    u.vx = 0;
+    u.vz = 0;
+
+    const off = this.getOutpostSlotOffset(freeSlot);
+    u.x = outpost.x + off[0];
+    u.z = outpost.z + off[1];
+
+    if (outpost.model?.flagMat) {
+      outpost.model.flagMat.color.setHex(TEAMS[u.team].colorInt);
+    }
+    if (outpost.occupants.length === 1) {
+      this.effects.spawnRingPulse(outpost.x, outpost.z, TEAMS[u.team].colorInt, 3.0);
+    }
+    return true;
+  }
+
+  isInFriendlyFort(u) {
+    if (!this.nav.forts || this.nav.forts.length === 0) return false;
+    for (let i = 0; i < this.nav.forts.length; i++) {
+      const f = this.nav.forts[i];
+      if (!f.alive || f.owner !== u.team) continue;
+      const r = f.def.auraRadius || 7.2;
+      const dx = u.x - f.x;
+      const dz = u.z - f.z;
+      if (dx * dx + dz * dz <= r * r) return true;
+    }
+    return false;
+  }
+
+  destroyOutpost(outpost) {
+    if (!outpost.alive) return;
+    outpost.alive = false;
+    this.terrainGroup.remove(outpost.model.root);
+    this.effects.spawnExplosion(outpost.x, outpost.z, 3.2, true);
+    this.cameraShake = Math.min(1, this.cameraShake + 0.45);
+    const idx = this.terrain.indexOf(outpost);
+    if (idx !== -1) this.terrain.splice(idx, 1);
+    this.nav.markTerrainDirty();
+
+    // Eject all garrisoned units onto the ground with small fall damage and let them keep fighting!
+    let ejected = 0;
+    for (const u of this.units) {
+      if (!u.alive || u.garrisonOutpostId !== outpost.id) continue;
+      u.garrisonOutpostId = null;
+      u.yOffset = 0;
+      const ang = (ejected / Math.max(1, outpost.occupants.length)) * Math.PI * 2 + 0.3;
+      const r = 1.45 + (ejected % 2) * 0.65;
+      u.x = THREE.MathUtils.clamp(outpost.x + Math.cos(ang) * r, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
+      u.z = THREE.MathUtils.clamp(outpost.z + Math.sin(ang) * r, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
+      u.vx = Math.cos(ang) * 4.2;
+      u.vz = Math.sin(ang) * 4.2;
+      u.hitFlash = 1.0;
+
+      // Small fall damage (~14% maxHP, capped so healthy troops survive to fight on!)
+      const fallDmg = Math.min(Math.max(1, u.hp - 4), Math.max(6, Math.round(u.maxHp * 0.14)));
+      if (fallDmg > 0 && u.hp > 1) {
+        u.hp = Math.max(1, u.hp - fallDmg);
+      }
+      this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.45, u.z, 0xd9c293, 5);
+      ejected++;
+    }
+    outpost.occupants.length = 0;
+    this.recordDrama(outpost.x, outpost.z, 'Outpost Collapsed!', 3.2);
+  }
+
   updateTerrain(dt) {
     for (let i = this.terrain.length - 1; i >= 0; i--) {
       const t = this.terrain[i];
       if (!t.alive) continue;
+
+      // --- FORT: Capturable Bastion granting 35% Defense Buff to controlling team ---
+      if (t.type === 'fort') {
+        if (t.model.flag) {
+          t.model.flag.rotation.y = Math.sin(this.elapsed * 4.6 + t.id) * 0.24;
+        }
+        const auraR = t.def.auraRadius || 7.2;
+        let weightA = 0;
+        let weightB = 0;
+        this.forEachNearby(t.x, t.z, auraR, (u) => {
+          if (u.fleeTimer > 0) return;
+          const w = Math.min(4.0, 0.7 + u.def.power * 0.14);
+          if (u.team === 'A') weightA += w;
+          else weightB += w;
+        });
+
+        if (weightA > weightB + 0.1) {
+          const speed = Math.min(1.25, 0.55 + (weightA - weightB) * 0.1);
+          t.captureProgress = Math.max(-1, t.captureProgress - speed * dt);
+          if (t.captureProgress <= -0.55 && t.owner !== 'A') {
+            t.owner = 'A';
+            if (t.model.flagMat) t.model.flagMat.color.setHex(TEAMS.A.colorInt);
+            if (t.model.auraMat) {
+              t.model.auraMat.color.setHex(TEAMS.A.colorInt);
+              t.model.auraMat.opacity = 0.5;
+            }
+            this.effects.spawnRingPulse(t.x, t.z, TEAMS.A.colorInt, auraR * 0.92);
+            this.recordDrama(t.x, t.z, 'Blue Team Captured a Fort!', 2.7);
+          }
+        } else if (weightB > weightA + 0.1) {
+          const speed = Math.min(1.25, 0.55 + (weightB - weightA) * 0.1);
+          t.captureProgress = Math.min(1, t.captureProgress + speed * dt);
+          if (t.captureProgress >= 0.55 && t.owner !== 'B') {
+            t.owner = 'B';
+            if (t.model.flagMat) t.model.flagMat.color.setHex(TEAMS.B.colorInt);
+            if (t.model.auraMat) {
+              t.model.auraMat.color.setHex(TEAMS.B.colorInt);
+              t.model.auraMat.opacity = 0.5;
+            }
+            this.effects.spawnRingPulse(t.x, t.z, TEAMS.B.colorInt, auraR * 0.92);
+            this.recordDrama(t.x, t.z, 'Red Team Captured a Fort!', 2.7);
+          }
+        }
+        continue;
+      }
+
+      // --- OUTPOST: Watchtower for up to 10 same-team ranged units (2x range!) ---
+      if (t.type === 'outpost') {
+        if (t.model.flag) {
+          t.model.flag.rotation.y = Math.sin(this.elapsed * 5.2 + t.id) * 0.25;
+        }
+        // Prune dead or exited occupants
+        for (let k = t.occupants.length - 1; k >= 0; k--) {
+          const occ = this.units.find((u) => u.id === t.occupants[k] && u.alive && u.garrisonOutpostId === t.id);
+          if (!occ) t.occupants.splice(k, 1);
+        }
+        if (t.occupants.length === 0 && t.owner !== null) {
+          t.owner = null;
+          if (t.model.flagMat) t.model.flagMat.color.setHex(0xefe6d0);
+        }
+        if (t.hp < t.maxHp && t.model.hpBarGroup) {
+          t.model.hpBarGroup.visible = true;
+          const pct = Math.max(0.02, t.hp / t.maxHp);
+          t.model.hpBarFill.scale.x = 2.28 * pct;
+          t.model.hpBarFill.position.x = -(1 - pct) * 1.14;
+        }
+        continue;
+      }
 
       if (t.type === 'tree' && t.burning) {
         t.burnTimer += dt;
@@ -653,13 +851,17 @@ export class BattleEngine {
     if (feat.type === 'tree' && isFire) {
       feat.burning = true;
     }
-    if (feat.type !== 'wall' && feat.type !== 'tree') return;
+    if (feat.type !== 'wall' && feat.type !== 'tree' && feat.type !== 'outpost') return;
     feat.hp -= amount;
     if (Math.random() < 0.65) {
-      const col = feat.type === 'wall' ? 0x9ea5b0 : 0x6cb84e;
-      this.effects.spawnHitPuff(feat.x, getTerrainHeight(feat.x, feat.z) + 1.0, feat.z, col, 4);
+      const col = feat.type === 'wall' ? 0x9ea5b0 : feat.type === 'outpost' ? 0xba824f : 0x6cb84e;
+      this.effects.spawnHitPuff(feat.x, getTerrainHeight(feat.x, feat.z) + (feat.type === 'outpost' ? 2.0 : 1.0), feat.z, col, 4);
     }
     if (feat.hp <= 0) {
+      if (feat.type === 'outpost') {
+        this.destroyOutpost(feat);
+        return;
+      }
       feat.alive = false;
       this.terrainGroup.remove(feat.model.root);
       this.effects.spawnExplosion(feat.x, feat.z, 2.2, feat.type === 'wall');
@@ -769,9 +971,10 @@ export class BattleEngine {
     if (this.terrain.length === 0) return;
     for (let tIdx = 0; tIdx < this.terrain.length; tIdx++) {
       const obs = this.terrain[tIdx];
-      if (!obs.alive || (obs.type !== 'wall' && obs.type !== 'tree')) continue;
+      if (!obs.alive || (obs.type !== 'wall' && obs.type !== 'tree' && obs.type !== 'fort' && obs.type !== 'outpost')) continue;
       const searchR = obs.radius + 1.9;
       this.forEachNearby(obs.x, obs.z, searchR, (u) => {
+        if (u.garrisonOutpostId) return;
         const dx = u.x - obs.x;
         const dz = u.z - obs.z;
         const minDist = u.def.radius + obs.radius;
@@ -1013,13 +1216,33 @@ export class BattleEngine {
     }
   }
 
-  updateUnit(u, allies, enemyUnits, enemyNests, dt, foragingCounts, antTotals, ratCounts) {
+  updateUnit(u, allies, enemyUnits, enemyNests, enemyOutposts, dt, foragingCounts, antTotals, ratCounts) {
     u.attackTimer = Math.max(0, u.attackTimer - dt);
     u.attackAnim = Math.max(0, u.attackAnim - dt * 3.4);
     u.throwAnim = Math.max(0, u.throwAnim - dt * 2.8);
     u.hitFlash = Math.max(0, u.hitFlash - dt * 5.0);
     u.rallyGrace = Math.max(0, u.rallyGrace - dt);
     u.corneredFuryTimer = Math.max(0, u.corneredFuryTimer - dt);
+
+    // Keep garrisoned ranged units anchored on their Outpost sniper deck (unless tower collapsed)
+    let garrisonOutpost = null;
+    if (u.garrisonOutpostId) {
+      garrisonOutpost = this.terrain.find(
+        (t) => t.id === u.garrisonOutpostId && t.alive && t.type === 'outpost'
+      ) || null;
+      if (!garrisonOutpost) {
+        u.garrisonOutpostId = null;
+        u.yOffset = 0;
+      } else {
+        const off = this.getOutpostSlotOffset(u.garrisonSlot);
+        u.x = garrisonOutpost.x + off[0];
+        u.z = garrisonOutpost.z + off[1];
+        u.yOffset = garrisonOutpost.def.deckHeight || 3.1;
+        u.vx = 0;
+        u.vz = 0;
+        u.fleeTimer = 0;
+      }
+    }
 
     // --- ANT INITIAL BURROWING PHASE ---
     if (u.type === 'ant' && u.burrowState !== 'emerged') {
@@ -1142,8 +1365,8 @@ export class BattleEngine {
       }
     }
 
-    // --- MORALE CHECK & FLEEING (Cornered Fury Cats refuse to flee!) ---
-    if (u.def.canFlee && enemyUnits.length > 0 && u.corneredFuryTimer <= 0) {
+    // --- MORALE CHECK & FLEEING (Cornered Fury Cats & Garrisoned Tower defenders refuse to flee!) ---
+    if (u.def.canFlee && !garrisonOutpost && enemyUnits.length > 0 && u.corneredFuryTimer <= 0) {
       if (u.fleeTimer > 0) {
         u.fleeTimer -= dt;
         if (u.fleeTimer <= 0) {
@@ -1176,9 +1399,11 @@ export class BattleEngine {
       if (u.burstTimer <= 0) {
         const tgt = u.burstTargetIsNest
           ? this.nests.find((n) => n.id === u.burstTargetId && n.alive)
-          : this.units.find((e) => e.id === u.burstTargetId && e.alive && e.burrowState !== 'digging');
+          : u.burstTargetIsOutpost
+          ? this.terrain.find((t) => t.id === u.burstTargetId && t.alive && t.type === 'outpost')
+          : this.units.find((e) => e.id === u.burstTargetId && e.alive && e.burrowState !== 'digging' && !e.garrisonOutpostId);
         if (tgt) {
-          this.fireSoldierBullet(u, tgt, u.burstTargetIsNest);
+          this.fireSoldierBullet(u, tgt, u.burstTargetIsNest, u.burstTargetIsOutpost);
         }
         u.burstLeft--;
         u.burstTimer = u.def.burstInterval;
@@ -1191,7 +1416,7 @@ export class BattleEngine {
       if (handled) return;
     }
 
-    if (enemyUnits.length === 0 && enemyNests.length === 0) {
+    if (enemyUnits.length === 0 && enemyNests.length === 0 && enemyOutposts.length === 0) {
       // Clear any leftover battle panic/burn/red-eye states and celebrate!
       u.fleeTimer = 0;
       u.burnTimer = 0;
@@ -1202,8 +1427,46 @@ export class BattleEngine {
       return;
     }
 
+    // --- OUTPOST BOARDING: Eligible ranged units (no Tanks/Cyclops!) rush nearby friendly/empty Outposts for 2x range! ---
+    if (!garrisonOutpost && this.canUseOutpost(u) && this.nav.outposts.length > 0 && u.fleeTimer <= 0) {
+      let bestOutpost = null;
+      let bestODist = 18.0;
+      for (let i = 0; i < this.nav.outposts.length; i++) {
+        const op = this.nav.outposts[i];
+        if (!op.alive || op.occupants.length >= (op.def.maxOccupants || 10)) continue;
+        if (op.owner && op.owner !== u.team) continue;
+        const d = Math.hypot(op.x - u.x, op.z - u.z);
+        if (d < bestODist) {
+          bestODist = d;
+          bestOutpost = op;
+        }
+      }
+      if (bestOutpost) {
+        let immediateThreat = false;
+        this.forEachNearby(u.x, u.z, 3.4, (other) => {
+          if (other.team !== u.team && !other.garrisonOutpostId) immediateThreat = true;
+        });
+        if (!immediateThreat) {
+          if (bestODist <= bestOutpost.radius + 1.45) {
+            if (this.tryBoardOutpost(u, bestOutpost)) {
+              garrisonOutpost = bestOutpost;
+            }
+          } else {
+            const oSteer = this.nav.getPointSteer(u.x, u.z, bestOutpost.x, bestOutpost.z);
+            const oMult = this.getTerrainMoveMultiplier(u, dt);
+            u.x += oSteer.x * u.def.speed * oMult * dt;
+            u.z += oSteer.z * u.def.speed * oMult * dt;
+            u.facing = lerpAngle(u.facing, Math.atan2(oSteer.x, oSteer.z), Math.min(1, dt * 10));
+            u.walkPhase += dt * 10 * oMult;
+            return;
+          }
+        }
+      }
+    }
+
     // --- BURNING REFLEX: SPRINT INTO A NEARBY LAKE TO EXTINGUISH FLAMES! ---
     if (
+      !garrisonOutpost &&
       u.burnTimer > 0.55 &&
       u.type !== 'tank' &&
       u.type !== 'terminator' &&
@@ -1270,12 +1533,15 @@ export class BattleEngine {
     u.retargetTimer -= dt;
     let target = null;
     let targetIsNest = u.targetIsNest;
+    let targetIsOutpost = u.targetIsOutpost;
 
     if (u.targetId !== null && u.retargetTimer > 0) {
       if (targetIsNest) {
         target = enemyNests.find((n) => n.id === u.targetId) || null;
+      } else if (targetIsOutpost) {
+        target = enemyOutposts.find((op) => op.id === u.targetId) || null;
       } else {
-        target = enemyUnits.find((e) => e.id === u.targetId) || null;
+        target = enemyUnits.find((e) => e.id === u.targetId && !e.garrisonOutpostId) || null;
       }
     }
 
@@ -1283,12 +1549,15 @@ export class BattleEngine {
       u.retargetTimer = 0.24 + Math.random() * 0.14;
       let bestScore = Infinity;
       targetIsNest = false;
+      targetIsOutpost = false;
 
       const isDirectFire = u.type === 'soldier' || u.type === 'terminator' || u.type === 'flamethrower';
       const isFlanker = u.type === 'unicorn' || u.type === 'bush_baby' || u.type === 'cat';
       const isArcing = u.type === 'elf_archer' || u.type === 'mage' || u.type === 'roman_spearman' || u.type === 'tank' || u.type === 'cyclops';
+      const rangeMult = garrisonOutpost ? (garrisonOutpost.def.rangeMult || 2.0) : 1.0;
 
       const scoreEnemy = (e) => {
+        if (e.garrisonOutpostId) return Infinity;
         const dist = Math.hypot(e.x - u.x, e.z - u.z);
         let score = dist;
         if (u.type === 'cat' && (e.type === 'rat' || e.type === 'ant')) score *= 0.6;
@@ -1300,36 +1569,53 @@ export class BattleEngine {
         ) {
           score *= 0.72;
         }
-        // Wall-aware target priority: direct-fire & melee units strongly prefer foes on their side / with clear LOS
-        if (this.nav.hasWalls && !isArcing && dist < 24) {
+        // Wall-aware target priority: ground direct-fire & melee units strongly prefer foes with clear LOS
+        if (this.nav.hasWalls && !isArcing && !garrisonOutpost && dist < 24) {
           const walled = this.nav.hasWallBetween(u.x, u.z, e.x, e.z);
           if (walled) score *= isDirectFire ? 1.85 : 1.55;
-          else if (isDirectFire && dist <= u.def.attackRange + 1.5) score *= 0.62;
+          else if (isDirectFire && dist <= u.def.attackRange * rangeMult + 1.5) score *= 0.62;
         }
         if (e.id === u.targetId) score *= 0.85;
         return score;
       };
 
       // Fast path: check nearby enemies in spatial grid first (within 11u) before scanning whole map!
-      this.forEachNearby(u.x, u.z, 11.0, (e) => {
-        if (e.team === u.team) return;
-        const score = scoreEnemy(e);
-        if (score < bestScore) {
-          bestScore = score;
-          target = e;
-          targetIsNest = false;
-        }
-      });
-
-      // Fallback full scan if no enemies within 11u
-      if (!target) {
-        for (const e of enemyUnits) {
+      if (!garrisonOutpost) {
+        this.forEachNearby(u.x, u.z, 11.0, (e) => {
+          if (e.team === u.team || e.garrisonOutpostId) return;
           const score = scoreEnemy(e);
           if (score < bestScore) {
             bestScore = score;
             target = e;
             targetIsNest = false;
+            targetIsOutpost = false;
           }
+        });
+      }
+
+      // Fallback full scan if no nearby exposed enemies (or if perched in an Outpost with 2x sniper range!)
+      if (!target) {
+        for (const e of enemyUnits) {
+          if (e.garrisonOutpostId) continue;
+          const score = scoreEnemy(e);
+          if (score < bestScore) {
+            bestScore = score;
+            target = e;
+            targetIsNest = false;
+            targetIsOutpost = false;
+          }
+        }
+      }
+
+      // Enemy-occupied Outposts are high-priority attackable targets (destroy tower to knock defenders down!)
+      for (const op of enemyOutposts) {
+        const dist = Math.hypot(op.x - u.x, op.z - u.z);
+        const score = dist * 0.92;
+        if (score < bestScore) {
+          bestScore = score;
+          target = op;
+          targetIsNest = false;
+          targetIsOutpost = true;
         }
       }
 
@@ -1340,6 +1626,7 @@ export class BattleEngine {
           bestScore = score;
           target = n;
           targetIsNest = true;
+          targetIsOutpost = false;
         }
       }
     }
@@ -1347,6 +1634,8 @@ export class BattleEngine {
     if (!target) return;
     u.targetId = target.id;
     u.targetIsNest = targetIsNest;
+    u.targetIsOutpost = targetIsOutpost;
+    const targetIsStruct = targetIsNest || targetIsOutpost;
 
     const dx = target.x - u.x;
     const dz = target.z - u.z;
@@ -1355,12 +1644,14 @@ export class BattleEngine {
     const nz = dz / dist;
 
     // Terrain movement slowdown (Lake wading & Mud bogs!)
-    const terrainMult = this.getTerrainMoveMultiplier(u, dt);
+    const terrainMult = garrisonOutpost ? 1.0 : this.getTerrainMoveMultiplier(u, dt);
     const stepDt = dt * terrainMult;
 
     // Check whether enemies are reachable around Stone Walls or completely walled off
-    const reachable = this.nav.isReachable(u.team, u.x, u.z);
-    const advance = this.computeTacticalAdvance(u, target, targetIsNest, nx, nz, dist, reachable);
+    const reachable = garrisonOutpost ? true : this.nav.isReachable(u.team, u.x, u.z);
+    const advance = garrisonOutpost
+      ? { x: nx, z: nz }
+      : this.computeTacticalAdvance(u, target, targetIsStruct, nx, nz, dist, reachable);
 
     const turnRate = u.type === 'tank' ? 3.2 : 10.0;
     const targetAngle = Math.atan2(nx, nz);
@@ -1371,86 +1662,96 @@ export class BattleEngine {
       u.redEyesActive = dist < 3.0 || u.attackAnim > 0.05;
     }
 
-    const targetRadius = targetIsNest ? target.radius : target.def.radius;
-    const effectiveRange = u.def.attackRange + targetRadius * 0.85;
+    const targetRadius = targetIsStruct ? target.radius : target.def.radius;
+    const rangeMult = garrisonOutpost ? (garrisonOutpost.def.rangeMult || 2.0) : 1.0;
+    const effectiveRange = u.def.attackRange * rangeMult + targetRadius * 0.85;
 
     // Helper: face move direction when marching, or face target when firing/engaging
     const faceDir = (ang) => {
       u.facing = lerpAngle(u.facing, ang, Math.min(1, dt * turnRate));
     };
 
-    // --- RANGED SNIPER: ELF ARCHER (Arcs arrows over Stone Walls & kites safely onto dry ground!) ---
+    // --- RANGED SNIPER: ELF ARCHER (2x Range in Outpost! Arcs arrows over Stone Walls & kites safely!) ---
     if (u.type === 'elf_archer') {
-      const behindWallCover = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
-      if (!targetIsNest && dist < u.def.kiteRange && !behindWallCover) {
-        const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
-        u.x += safe.x * u.def.speed * 0.8 * stepDt;
-        u.z += safe.z * u.def.speed * 0.8 * stepDt;
+      if (garrisonOutpost) {
         faceDir(targetAngle);
-        u.walkPhase += stepDt * 11;
-      } else if (dist > effectiveRange * 0.92) {
-        u.x += advance.x * u.def.speed * stepDt;
-        u.z += advance.z * u.def.speed * stepDt;
-        faceDir(moveAngle);
-        u.walkPhase += stepDt * 11;
       } else {
-        faceDir(targetAngle);
+        const behindWallCover = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
+        if (!targetIsStruct && dist < u.def.kiteRange && !behindWallCover) {
+          const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
+          u.x += safe.x * u.def.speed * 0.8 * stepDt;
+          u.z += safe.z * u.def.speed * 0.8 * stepDt;
+          faceDir(targetAngle);
+          u.walkPhase += stepDt * 11;
+        } else if (dist > effectiveRange * 0.92) {
+          u.x += advance.x * u.def.speed * stepDt;
+          u.z += advance.z * u.def.speed * stepDt;
+          faceDir(moveAngle);
+          u.walkPhase += stepDt * 11;
+        } else {
+          faceDir(targetAngle);
+        }
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
-        this.fireElfArrow(u, target, targetIsNest);
+        this.fireElfArrow(u, target, targetIsNest, targetIsOutpost);
         this.hotspots.push({ x: target.x, z: target.z, weight: 1.3 });
       }
       return;
     }
 
-    // --- RANGED EXPLOSIVE CASTER: MAGE (Arcs orbs over walls; blasts sealed walls to open breaches!) ---
+    // --- RANGED EXPLOSIVE CASTER: MAGE (2x Range in Outpost! Arcs orbs over walls; blasts sealed walls!) ---
     if (u.type === 'mage') {
-      const behindWallCover = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
-      if (!targetIsNest && dist < u.def.kiteRange && !behindWallCover) {
-        const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
-        u.x += safe.x * u.def.speed * 0.72 * stepDt;
-        u.z += safe.z * u.def.speed * 0.72 * stepDt;
+      if (garrisonOutpost) {
         faceDir(targetAngle);
-        u.walkPhase += stepDt * 8;
-      } else if (dist > effectiveRange * 0.9) {
-        // If completely walled off & out of enemy range, blast the blocking wall to open a breach!
-        const breachWall = !reachable ? this.nav.findBreachWall(u.team, u.x, u.z) : null;
-        if (breachWall) {
-          const wDist = Math.hypot(breachWall.x - u.x, breachWall.z - u.z);
-          if (wDist <= u.def.attackRange + breachWall.radius) {
-            faceDir(Math.atan2(breachWall.x - u.x, breachWall.z - u.z));
-            if (u.attackTimer <= 0) {
-              this.castMageOrb(u, breachWall, true);
-              this.hotspots.push({ x: breachWall.x, z: breachWall.z, weight: 2.2 });
-            }
-            return;
-          }
-        }
-        u.x += advance.x * u.def.speed * stepDt;
-        u.z += advance.z * u.def.speed * stepDt;
-        faceDir(moveAngle);
-        u.walkPhase += stepDt * 8.5;
       } else {
-        faceDir(targetAngle);
+        const behindWallCover = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
+        if (!targetIsStruct && dist < u.def.kiteRange && !behindWallCover) {
+          const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
+          u.x += safe.x * u.def.speed * 0.72 * stepDt;
+          u.z += safe.z * u.def.speed * 0.72 * stepDt;
+          faceDir(targetAngle);
+          u.walkPhase += stepDt * 8;
+        } else if (dist > effectiveRange * 0.9) {
+          // If completely walled off & out of enemy range, blast the blocking wall to open a breach!
+          const breachWall = !reachable ? this.nav.findBreachWall(u.team, u.x, u.z) : null;
+          if (breachWall) {
+            const wDist = Math.hypot(breachWall.x - u.x, breachWall.z - u.z);
+            if (wDist <= u.def.attackRange + breachWall.radius) {
+              faceDir(Math.atan2(breachWall.x - u.x, breachWall.z - u.z));
+              if (u.attackTimer <= 0) {
+                this.castMageOrb(u, breachWall, true);
+                this.hotspots.push({ x: breachWall.x, z: breachWall.z, weight: 2.2 });
+              }
+              return;
+            }
+          }
+          u.x += advance.x * u.def.speed * stepDt;
+          u.z += advance.z * u.def.speed * stepDt;
+          faceDir(moveAngle);
+          u.walkPhase += stepDt * 8.5;
+        } else {
+          faceDir(targetAngle);
+        }
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
-        this.castMageOrb(u, target, targetIsNest);
+        this.castMageOrb(u, target, targetIsStruct);
         this.hotspots.push({ x: target.x, z: target.z, weight: 2.5 });
       }
       return;
     }
 
-    // --- HYBRID SKIRMISHER: ROMAN SPEARMAN (Throws arcing spears over cover + melee thrust) ---
+    // --- HYBRID SKIRMISHER: ROMAN SPEARMAN (2x Throw Range in Outpost! Throws spears + melee thrust) ---
     if (u.type === 'roman_spearman') {
       const meleeDist = u.def.meleeRange + targetRadius * 0.85;
-      const wallBetween = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
-      if (dist <= meleeDist && !wallBetween) {
+      const wallBetween = !garrisonOutpost && this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
+      if (!garrisonOutpost && dist <= meleeDist && !wallBetween) {
         faceDir(targetAngle);
         this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 1.3 });
         if (u.attackTimer <= 0) {
           u.attackTimer = u.def.meleeCooldown;
           u.attackAnim = 1.0;
           if (targetIsNest) this.damageNest(target, u.def.damage * 1.1, u);
+          else if (targetIsOutpost) this.damageTerrain(target, u.def.damage * 1.15, false);
           else {
             const mult = u.def.multipliers[target.type] || 1;
             this.damageUnit(target, u.def.damage * mult, u, nx, nz, u.def.knockback);
@@ -1458,7 +1759,7 @@ export class BattleEngine {
         }
         return;
       }
-      if (dist > effectiveRange * 0.88) {
+      if (!garrisonOutpost && dist > effectiveRange * 0.88) {
         u.x += advance.x * u.def.speed * stepDt;
         u.z += advance.z * u.def.speed * stepDt;
         faceDir(moveAngle);
@@ -1467,23 +1768,24 @@ export class BattleEngine {
         faceDir(targetAngle);
       }
       if (dist <= effectiveRange && u.attackTimer <= 0) {
-        this.throwRomanSpear(u, target, targetIsNest);
+        this.throwRomanSpear(u, target, targetIsNest, targetIsOutpost);
         this.hotspots.push({ x: target.x, z: target.z, weight: 1.4 });
       }
       return;
     }
 
-    // --- RELENTLESS CYBERNETIC JUGGERNAUT: AI MURDERBOT (Flanks walls for LOS or melts sealed walls!) ---
+    // --- RELENTLESS CYBERNETIC JUGGERNAUT: AI MURDERBOT (2x Plasma Range in Outpost!) ---
     if (u.type === 'terminator') {
       const meleeDist = u.def.meleeRange + targetRadius * 0.85;
-      const wallBlocking = this.nav.hasWalls ? this.findWallBlockingShot(u.x, u.z, target.x, target.z) : null;
+      const wallBlocking = !garrisonOutpost && this.nav.hasWalls ? this.findWallBlockingShot(u.x, u.z, target.x, target.z) : null;
 
-      if (!wallBlocking && dist <= meleeDist) {
+      if (!garrisonOutpost && !wallBlocking && dist <= meleeDist) {
         faceDir(targetAngle);
         if (u.attackTimer <= 0) {
           u.attackTimer = u.def.attackCooldown;
           u.attackAnim = 1.0;
           if (targetIsNest) this.damageNest(target, u.def.meleeDamage * 1.2, u);
+          else if (targetIsOutpost) this.damageTerrain(target, u.def.meleeDamage * 1.25, true);
           else {
             const mult = u.def.multipliers[target.type] || 1;
             this.damageUnit(target, u.def.meleeDamage * mult, u, nx, nz, u.def.knockback * 1.6, { isExplosive: true });
@@ -1493,7 +1795,7 @@ export class BattleEngine {
       }
 
       // Advance smoothly around walls/hazards; if wall-sealed, melt the blocking breach wall!
-      if (!reachable) {
+      if (!garrisonOutpost && !reachable) {
         const breachWall = this.nav.findBreachWall(u.team, u.x, u.z);
         if (breachWall) {
           const wdx = breachWall.x - u.x;
@@ -1523,31 +1825,34 @@ export class BattleEngine {
         }
       }
 
-      if (dist > meleeDist * 0.95 || wallBlocking) {
+      if (garrisonOutpost) {
+        faceDir(targetAngle);
+      } else if (dist > meleeDist * 0.95 || wallBlocking) {
         u.x += advance.x * u.def.speed * stepDt;
         u.z += advance.z * u.def.speed * stepDt;
         faceDir(wallBlocking ? moveAngle : targetAngle);
         u.walkPhase += stepDt * 8.5;
       }
       if (!wallBlocking && dist <= effectiveRange && u.attackTimer <= 0) {
-        this.fireTerminatorPlasma(u, target, targetIsNest);
+        this.fireTerminatorPlasma(u, target, targetIsNest, targetIsOutpost);
         this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 2.2 });
       }
       return;
     }
 
-    // --- RANGED: MODERN SOLDIER (Flanks Stone Walls for clear LOS & kites onto open dry ground!) ---
+    // --- RANGED: MODERN SOLDIER (2x AR-15 Range in Outpost! Flanks Stone Walls & kites safely!) ---
     if (u.type === 'soldier') {
-      const wallBlocking = this.nav.hasWalls ? this.findWallBlockingShot(u.x, u.z, target.x, target.z) : null;
+      const wallBlocking = !garrisonOutpost && this.nav.hasWalls ? this.findWallBlockingShot(u.x, u.z, target.x, target.z) : null;
 
-      if (!wallBlocking && !targetIsNest && dist < u.def.kiteRange) {
+      if (garrisonOutpost) {
+        faceDir(targetAngle);
+      } else if (!wallBlocking && !targetIsStruct && dist < u.def.kiteRange) {
         const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
         u.x += safe.x * u.def.speed * 0.78 * stepDt;
         u.z += safe.z * u.def.speed * 0.78 * stepDt;
         faceDir(targetAngle);
         u.walkPhase += stepDt * 9;
       } else if (dist > effectiveRange * 0.92 || (wallBlocking && reachable)) {
-        // Actively flank around Stone Walls instead of wasting AR-15 bursts into solid stone!
         u.x += advance.x * u.def.speed * stepDt;
         u.z += advance.z * u.def.speed * stepDt;
         faceDir(moveAngle);
@@ -1557,7 +1862,7 @@ export class BattleEngine {
       }
 
       // If completely walled off & target is out of range, advance and help chip the blocking breach wall
-      if (!reachable) {
+      if (!garrisonOutpost && !reachable) {
         const breachWall = this.nav.findBreachWall(u.team, u.x, u.z);
         if (breachWall) {
           const wdx = breachWall.x - u.x;
@@ -1585,23 +1890,26 @@ export class BattleEngine {
         }
       }
 
-      // Only open fire when LOS is clear (or if completely sealed off with no gap around the wall)
+      // Only open fire when LOS is clear (or from elevated Outpost / if completely walled off)
       if (dist <= effectiveRange && u.attackTimer <= 0 && (!wallBlocking || !reachable)) {
         u.burstLeft = u.def.burstCount;
         u.burstTimer = 0;
         u.burstTargetId = target.id;
         u.burstTargetIsNest = targetIsNest;
+        u.burstTargetIsOutpost = targetIsOutpost;
         u.attackTimer = u.def.attackCooldown;
         this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 1.1 });
       }
       return;
     }
 
-    // --- RANGED AoE: WWII FLAMETHROWER (Flanks around Stone Walls & kites safely!) ---
+    // --- RANGED AoE: WWII FLAMETHROWER (2x Flame Range in Outpost! Flanks Stone Walls & kites!) ---
     if (u.type === 'flamethrower') {
-      const wallBlocking = this.nav.hasWalls ? this.findWallBlockingShot(u.x, u.z, target.x, target.z) : null;
+      const wallBlocking = !garrisonOutpost && this.nav.hasWalls ? this.findWallBlockingShot(u.x, u.z, target.x, target.z) : null;
 
-      if (!wallBlocking && !targetIsNest && dist < u.def.kiteRange) {
+      if (garrisonOutpost) {
+        faceDir(targetAngle);
+      } else if (!wallBlocking && !targetIsStruct && dist < u.def.kiteRange) {
         const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
         u.x += safe.x * u.def.speed * 0.65 * stepDt;
         u.z += safe.z * u.def.speed * 0.65 * stepDt;
@@ -1617,16 +1925,16 @@ export class BattleEngine {
       }
 
       if (dist <= effectiveRange && u.attackTimer <= 0 && !wallBlocking) {
-        this.fireFlamethrowerCone(u, nx, nz, enemyUnits, enemyNests);
+        this.fireFlamethrowerCone(u, nx, nz, enemyUnits, enemyNests, rangeMult);
         this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 1.8 });
       }
       return;
     }
 
-    // --- RANGED ARMORED: TANK (Arcs HE shells over cover; blasts sealed walls to open breaches!) ---
+    // --- RANGED ARMORED: TANK (No Outposts allowed; arcs HE shells & blasts sealed walls!) ---
     if (u.type === 'tank') {
       const behindWallCover = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
-      if (!targetIsNest && dist < u.def.minRange && !behindWallCover) {
+      if (!targetIsStruct && dist < u.def.minRange && !behindWallCover) {
         const safe = this.nav.getSafeRetreatDir(u.x, u.z, -nx, -nz);
         u.x += safe.x * u.def.speed * 0.55 * stepDt;
         u.z += safe.z * u.def.speed * 0.55 * stepDt;
@@ -1662,7 +1970,7 @@ export class BattleEngine {
       return;
     }
 
-    // --- HYBRID GIANT: CYCLOPS (Routes around terrain; smashes/boulders sealed walls!) ---
+    // --- HYBRID GIANT: CYCLOPS (No Outposts allowed; smashes/boulders sealed walls & enemy Outposts!) ---
     if (u.type === 'cyclops') {
       const meleeDist = u.def.meleeRange + targetRadius * 0.9;
       const wallBetween = this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
@@ -1674,7 +1982,7 @@ export class BattleEngine {
         }
         this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 3.4 });
         if (u.attackTimer <= 0) {
-          this.performCyclopsClubCleave(u, target, targetIsNest, enemyUnits, enemyNests, nx, nz);
+          this.performCyclopsClubCleave(u, target, targetIsNest, targetIsOutpost, enemyUnits, enemyNests, nx, nz);
         }
         return;
       }
@@ -1710,8 +2018,8 @@ export class BattleEngine {
       }
 
       if (dist <= effectiveRange && u.attackTimer <= 0) {
-        const leadX = targetIsNest ? target.x : target.x + (target.vx || 0) * 0.35;
-        const leadZ = targetIsNest ? target.z : target.z + (target.vz || 0) * 0.35;
+        const leadX = targetIsStruct ? target.x : target.x + (target.vx || 0) * 0.35;
+        const leadZ = targetIsStruct ? target.z : target.z + (target.vz || 0) * 0.35;
         this.throwCyclopsBoulder(u, leadX, leadZ);
         this.hotspots.push({ x: leadX, z: leadZ, weight: 2.8 });
       }
@@ -1735,7 +2043,11 @@ export class BattleEngine {
       }
     }
 
-    const wallBlocksMelee = this.nav.hasWalls && dist <= effectiveRange + 0.5 && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
+    const wallBlocksMelee =
+      !targetIsOutpost &&
+      this.nav.hasWalls &&
+      dist <= effectiveRange + 0.5 &&
+      this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
     if (dist > effectiveRange || wallBlocksMelee) {
       let moveSpeed = u.def.speed * terrainMult;
       if (u.type === 'unicorn') {
@@ -1794,19 +2106,20 @@ export class BattleEngine {
       });
 
       if (u.attackTimer <= 0) {
-        this.performMeleeAttack(u, target, targetIsNest, allies, enemyUnits, enemyNests, nx, nz);
+        this.performMeleeAttack(u, target, targetIsNest, targetIsOutpost, allies, enemyUnits, enemyNests, nx, nz);
       }
     }
   }
 
-  fireElfArrow(u, target, targetIsNest) {
+  fireElfArrow(u, target, targetIsNest, targetIsOutpost = false) {
     u.attackTimer = u.def.attackCooldown;
     u.attackAnim = 1.0;
     const sx = u.x + Math.sin(u.facing) * 0.5;
     const sz = u.z + Math.cos(u.facing) * 0.5;
-    const sy = getTerrainHeight(u.x, u.z) + 1.05;
-    const tx = targetIsNest ? target.x : target.x + (target.vx || 0) * 0.2;
-    const tz = targetIsNest ? target.z : target.z + (target.vz || 0) * 0.2;
+    const sy = getTerrainHeight(u.x, u.z) + (u.yOffset || 0) + 1.05;
+    const isStruct = targetIsNest || targetIsOutpost;
+    const tx = isStruct ? target.x : target.x + (target.vx || 0) * 0.2;
+    const tz = isStruct ? target.z : target.z + (target.vz || 0) * 0.2;
     const dist = Math.hypot(tx - sx, tz - sz);
     const targetId = target.id;
 
@@ -1818,14 +2131,17 @@ export class BattleEngine {
       sz,
       tx,
       tz,
-      flightTime: THREE.MathUtils.clamp(dist / 28, 0.18, 0.72),
-      arcHeight: Math.min(3.4, 0.5 + dist * 0.14),
+      flightTime: THREE.MathUtils.clamp(dist / 28, 0.18, 0.85),
+      arcHeight: Math.min(3.8, 0.5 + dist * 0.14),
       onImpact: (ix, iz) => {
         if (targetIsNest) {
           const n = this.nests.find((item) => item.id === targetId && item.alive);
           if (n) this.damageNest(n, u.def.damage * 0.9, u);
+        } else if (targetIsOutpost) {
+          const op = this.terrain.find((item) => item.id === targetId && item.alive && item.type === 'outpost');
+          if (op) this.damageTerrain(op, u.def.damage * 0.85, false);
         } else {
-          const tgt = this.units.find((e) => e.id === targetId && e.alive);
+          const tgt = this.units.find((e) => e.id === targetId && e.alive && !e.garrisonOutpostId);
           if (tgt) {
             const mult = u.def.multipliers[tgt.type] || 1;
             const dx = tgt.x - sx;
@@ -1839,14 +2155,15 @@ export class BattleEngine {
     });
   }
 
-  throwRomanSpear(u, target, targetIsNest) {
+  throwRomanSpear(u, target, targetIsNest, targetIsOutpost = false) {
     u.attackTimer = u.def.attackCooldown;
     u.throwAnim = 1.0;
     const sx = u.x + Math.sin(u.facing) * 0.55;
     const sz = u.z + Math.cos(u.facing) * 0.55;
-    const sy = getTerrainHeight(u.x, u.z) + 1.25;
-    const tx = targetIsNest ? target.x : target.x + (target.vx || 0) * 0.22;
-    const tz = targetIsNest ? target.z : target.z + (target.vz || 0) * 0.22;
+    const sy = getTerrainHeight(u.x, u.z) + (u.yOffset || 0) + 1.25;
+    const isStruct = targetIsNest || targetIsOutpost;
+    const tx = isStruct ? target.x : target.x + (target.vx || 0) * 0.22;
+    const tz = isStruct ? target.z : target.z + (target.vz || 0) * 0.22;
     const dist = Math.hypot(tx - sx, tz - sz);
     const targetId = target.id;
 
@@ -1858,14 +2175,17 @@ export class BattleEngine {
       sz,
       tx,
       tz,
-      flightTime: THREE.MathUtils.clamp(dist / 22, 0.22, 0.65),
-      arcHeight: Math.min(3.0, 0.6 + dist * 0.16),
+      flightTime: THREE.MathUtils.clamp(dist / 22, 0.22, 0.78),
+      arcHeight: Math.min(3.4, 0.6 + dist * 0.16),
       onImpact: (ix, iz) => {
         if (targetIsNest) {
           const n = this.nests.find((item) => item.id === targetId && item.alive);
           if (n) this.damageNest(n, u.def.throwDamage * 1.05, u);
+        } else if (targetIsOutpost) {
+          const op = this.terrain.find((item) => item.id === targetId && item.alive && item.type === 'outpost');
+          if (op) this.damageTerrain(op, u.def.throwDamage * 0.95, false);
         } else {
-          const tgt = this.units.find((e) => e.id === targetId && e.alive);
+          const tgt = this.units.find((e) => e.id === targetId && e.alive && !e.garrisonOutpostId);
           if (tgt) {
             const mult = u.def.multipliers[tgt.type] || 1;
             const dx = tgt.x - sx;
@@ -1879,14 +2199,14 @@ export class BattleEngine {
     });
   }
 
-  castMageOrb(u, target, targetIsNest) {
+  castMageOrb(u, target, targetIsStruct) {
     u.attackTimer = u.def.attackCooldown;
     u.attackAnim = 1.0;
     const sx = u.x + Math.sin(u.facing) * 0.5;
     const sz = u.z + Math.cos(u.facing) * 0.5;
-    const sy = getTerrainHeight(u.x, u.z) + 1.65;
-    const tx = targetIsNest ? target.x : target.x + (target.vx || 0) * 0.25;
-    const tz = targetIsNest ? target.z : target.z + (target.vz || 0) * 0.25;
+    const sy = getTerrainHeight(u.x, u.z) + (u.yOffset || 0) + 1.65;
+    const tx = targetIsStruct ? target.x : target.x + (target.vx || 0) * 0.25;
+    const tz = targetIsStruct ? target.z : target.z + (target.vz || 0) * 0.25;
     const dist = Math.hypot(tx - sx, tz - sz);
 
     this.effects.sound.playMagicCast();
@@ -1898,8 +2218,8 @@ export class BattleEngine {
       sz,
       tx: tx + (Math.random() - 0.5) * 0.6,
       tz: tz + (Math.random() - 0.5) * 0.6,
-      flightTime: THREE.MathUtils.clamp(dist / 18, 0.28, 0.9),
-      arcHeight: Math.min(4.2, 1.0 + dist * 0.18),
+      flightTime: THREE.MathUtils.clamp(dist / 18, 0.28, 1.05),
+      arcHeight: Math.min(4.6, 1.0 + dist * 0.18),
       onImpact: (ix, iz) => this.detonateArcaneSplash(u, ix, iz, u.def.splashRadius, u.def.damage),
     });
   }
@@ -1910,7 +2230,7 @@ export class BattleEngine {
     const enemyTeam = attacker.team === 'A' ? 'B' : 'A';
 
     for (const e of this.units) {
-      if (!e.alive || e.team !== enemyTeam || e.burrowState === 'digging') continue;
+      if (!e.alive || e.team !== enemyTeam || e.burrowState === 'digging' || e.garrisonOutpostId) continue;
       const dx = e.x - ix;
       const dz = e.z - iz;
       const d = Math.hypot(dx, dz);
@@ -1934,7 +2254,8 @@ export class BattleEngine {
 
     for (let i = this.terrain.length - 1; i >= 0; i--) {
       const t = this.terrain[i];
-      if (!t.alive || (t.type !== 'wall' && t.type !== 'tree')) continue;
+      if (!t.alive || (t.type !== 'wall' && t.type !== 'tree' && t.type !== 'outpost')) continue;
+      if (t.type === 'outpost' && t.owner === attacker.team) continue;
       if (Math.hypot(t.x - ix, t.z - iz) <= radius + t.radius) {
         this.damageTerrain(t, baseDmg * 1.25, true);
       }
@@ -1943,17 +2264,17 @@ export class BattleEngine {
     this.recordDrama(ix, iz, `${TEAMS[attacker.team].label} Mage Arcane Blast!`, 2.7);
   }
 
-  fireTerminatorPlasma(u, target, isNest = false) {
+  fireTerminatorPlasma(u, target, isNest = false, isOutpost = false) {
     u.attackTimer = u.def.attackCooldown;
     u.attackAnim = 1.0;
     if (u.model?.parts.muzzleFlash) u.model.parts.muzzleFlash.visible = true;
 
     const sx = u.x + Math.sin(u.facing) * 0.88;
     const sz = u.z + Math.cos(u.facing) * 0.88;
-    const sy = getTerrainHeight(u.x, u.z) + 1.02;
+    const sy = getTerrainHeight(u.x, u.z) + (u.yOffset || 0) + 1.02;
 
-    // Stone Walls block direct plasma fire!
-    const blockingWall = this.findWallBlockingShot(sx, sz, target.x, target.z);
+    // Stone Walls block ground-level plasma fire (elevated Outposts shoot cleanly over walls!)
+    const blockingWall = !u.garrisonOutpostId ? this.findWallBlockingShot(sx, sz, target.x, target.z) : null;
     if (blockingWall) {
       const wy = getTerrainHeight(blockingWall.x, blockingWall.z) + 0.9;
       this.effects.spawnPlasmaBeam(sx, sy, sz, blockingWall.x, wy, blockingWall.z);
@@ -1961,13 +2282,17 @@ export class BattleEngine {
       return;
     }
 
-    const ty = getTerrainHeight(target.x, target.z) + (isNest ? 0.65 : target.def.height * 0.55);
+    const ty = getTerrainHeight(target.x, target.z) + (isOutpost ? 2.1 : isNest ? 0.65 : target.def.height * 0.55);
 
     this.effects.spawnPlasmaBeam(sx, sy, sz, target.x, ty, target.z);
     this.effects.spawnHitPuff(target.x, ty, target.z, 0xff4b8b, 4);
 
     if (isNest) {
       this.damageNest(target, u.def.damage * 1.1, u);
+      return;
+    }
+    if (isOutpost) {
+      this.damageTerrain(target, u.def.damage * 1.15, true);
       return;
     }
 
@@ -1978,26 +2303,27 @@ export class BattleEngine {
     this.damageUnit(target, u.def.damage * mult, u, dx / d, dz / d, u.def.knockback, { isFire: true });
   }
 
-  fireFlamethrowerCone(u, nx, nz, enemyUnits, enemyNests) {
+  fireFlamethrowerCone(u, nx, nz, enemyUnits, enemyNests, rangeMult = 1.0) {
     u.attackTimer = u.def.attackCooldown;
     u.attackAnim = 1.0;
 
     const sx = u.x + nx * 0.72;
     const sz = u.z + nz * 0.72;
-    const sy = getTerrainHeight(u.x, u.z) + 0.9;
+    const sy = getTerrainHeight(u.x, u.z) + (u.yOffset || 0) + 0.9;
     this.effects.spawnFlameJet(sx, sy, sz, nx, nz);
 
-    const coneRange = u.def.attackRange + 0.5;
+    const coneRange = u.def.attackRange * rangeMult + 0.5;
     const minCos = Math.cos(0.48); // ~55° full cone
 
     for (const e of enemyUnits) {
+      if (e.garrisonOutpostId) continue;
       const ex = e.x - u.x;
       const ez = e.z - u.z;
       const d = Math.hypot(ex, ez) || 0.01;
       if (d > coneRange + e.def.radius) continue;
       const dot = (ex / d) * nx + (ez / d) * nz;
       if (dot >= minCos || d < 1.6) {
-        if (this.nav.hasWalls && this.findWallBlockingShot(u.x, u.z, e.x, e.z)) continue;
+        if (!u.garrisonOutpostId && this.nav.hasWalls && this.findWallBlockingShot(u.x, u.z, e.x, e.z)) continue;
         const mult = u.def.multipliers[e.type] || 1;
         this.damageUnit(e, u.def.damage * mult, u, ex / d, ez / d, u.def.knockback, { isFire: true });
         if (e.alive) {
@@ -2020,16 +2346,17 @@ export class BattleEngine {
       }
     }
 
-    // Flamethrower ignites trees in the fire cone!
+    // Flamethrower ignites trees & torches enemy wooden Outposts in the fire cone!
     for (let i = this.terrain.length - 1; i >= 0; i--) {
       const t = this.terrain[i];
-      if (!t.alive || t.type !== 'tree') continue;
+      if (!t.alive || (t.type !== 'tree' && t.type !== 'outpost')) continue;
+      if (t.type === 'outpost' && t.owner === u.team) continue;
       const ex = t.x - u.x;
       const ez = t.z - u.z;
       const d = Math.hypot(ex, ez) || 0.01;
       if (d <= coneRange + t.radius) {
         const dot = (ex / d) * nx + (ez / d) * nz;
-        if (dot >= minCos) this.damageTerrain(t, u.def.damage * 1.5, true);
+        if (dot >= minCos) this.damageTerrain(t, u.def.damage * 1.8, true);
       }
     }
   }
@@ -2088,7 +2415,7 @@ export class BattleEngine {
     const enemyTeam = attacker.team === 'A' ? 'B' : 'A';
 
     for (const e of this.units) {
-      if (!e.alive || e.team !== enemyTeam || e.burrowState === 'digging') continue;
+      if (!e.alive || e.team !== enemyTeam || e.burrowState === 'digging' || e.garrisonOutpostId) continue;
       const dx = e.x - ix;
       const dz = e.z - iz;
       const d = Math.hypot(dx, dz);
@@ -2112,7 +2439,8 @@ export class BattleEngine {
 
     for (let i = this.terrain.length - 1; i >= 0; i--) {
       const t = this.terrain[i];
-      if (!t.alive || (t.type !== 'wall' && t.type !== 'tree')) continue;
+      if (!t.alive || (t.type !== 'wall' && t.type !== 'tree' && t.type !== 'outpost')) continue;
+      if (t.type === 'outpost' && t.owner === attacker.team) continue;
       if (Math.hypot(t.x - ix, t.z - iz) <= radius + t.radius) {
         this.damageTerrain(t, baseDmg * 1.6, !isRock);
       }
@@ -2126,7 +2454,7 @@ export class BattleEngine {
     this.recordDrama(ix, iz, blastLabel, 2.9);
   }
 
-  performCyclopsClubCleave(u, target, targetIsNest, enemyUnits, enemyNests, nx, nz) {
+  performCyclopsClubCleave(u, target, targetIsNest, targetIsOutpost, enemyUnits, enemyNests, nx, nz) {
     u.attackTimer = u.def.meleeCooldown;
     u.attackAnim = 1.0;
     const hitX = u.x + nx * 2.0;
@@ -2136,9 +2464,12 @@ export class BattleEngine {
 
     if (targetIsNest) {
       this.damageNest(target, u.def.damage * 1.35, u);
+    } else if (targetIsOutpost) {
+      this.damageTerrain(target, u.def.damage * 1.4, false);
     }
 
     for (const e of enemyUnits) {
+      if (e.garrisonOutpostId) continue;
       const dx = e.x - u.x;
       const dz = e.z - u.z;
       const d = Math.hypot(dx, dz) || 0.01;
@@ -2366,16 +2697,16 @@ export class BattleEngine {
     }
   }
 
-  fireSoldierBullet(u, target, isNest = false) {
+  fireSoldierBullet(u, target, isNest = false, isOutpost = false) {
     u.attackAnim = 1.0;
     if (u.model?.parts.muzzleFlash) u.model.parts.muzzleFlash.visible = true;
 
     const sx = u.x + Math.sin(u.facing) * 0.62;
     const sz = u.z + Math.cos(u.facing) * 0.62;
-    const sy = getTerrainHeight(u.x, u.z) + 0.9;
+    const sy = getTerrainHeight(u.x, u.z) + (u.yOffset || 0) + 0.9;
 
-    // Stone Walls provide hard cover against direct AR-15 gunfire!
-    const blockingWall = this.findWallBlockingShot(sx, sz, target.x, target.z);
+    // Stone Walls provide hard cover against ground-level AR-15 gunfire (elevated Outposts shoot over walls!)
+    const blockingWall = !u.garrisonOutpostId ? this.findWallBlockingShot(sx, sz, target.x, target.z) : null;
     if (blockingWall) {
       const wy = getTerrainHeight(blockingWall.x, blockingWall.z) + 0.85;
       this.effects.spawnTracer(sx, sy, sz, blockingWall.x, wy, blockingWall.z);
@@ -2383,7 +2714,7 @@ export class BattleEngine {
       return;
     }
 
-    const ty = getTerrainHeight(target.x, target.z) + (isNest ? 0.65 : target.def.height * 0.55);
+    const ty = getTerrainHeight(target.x, target.z) + (isOutpost ? 2.1 : isNest ? 0.65 : target.def.height * 0.55);
 
     this.effects.spawnTracer(
       sx,
@@ -2398,6 +2729,10 @@ export class BattleEngine {
       this.damageNest(target, u.def.damage * 1.15, u);
       return;
     }
+    if (isOutpost) {
+      this.damageTerrain(target, u.def.damage * 0.85, false);
+      return;
+    }
 
     const mult = u.def.multipliers[target.type] || 1;
     const dmg = u.def.damage * mult;
@@ -2407,14 +2742,29 @@ export class BattleEngine {
     this.damageUnit(target, dmg, u, dx / d, dz / d, u.def.knockback);
   }
 
-  performMeleeAttack(u, target, targetIsNest, allies, enemyUnits, enemyNests, nx, nz) {
+  performMeleeAttack(u, target, targetIsNest, targetIsOutpost, allies, enemyUnits, enemyNests, nx, nz) {
     const isCatFury = u.type === 'cat' && u.corneredFuryTimer > 0;
     u.attackTimer = isCatFury ? u.def.furyCooldown : u.def.attackCooldown;
     u.attackAnim = 1.0;
 
+    if (targetIsOutpost) {
+      const dmg =
+        u.type === 'unicorn' && u.chargeMomentum > 0.45 ? u.def.chargeDamage :
+        u.type === 'elephant' && u.chargeMomentum > 0.45 ? u.def.chargeDamage :
+        u.def.damage;
+      const isHeavy = u.type === 'trex' || u.type === 'elephant' || u.type === 'ape';
+      this.damageTerrain(target, dmg * (isHeavy ? 1.35 : 1.05), false);
+      if (isHeavy) {
+        this.effects.spawnStompWave(target.x, target.z, 3.0);
+        this.cameraShake = Math.min(1, this.cameraShake + 0.25);
+      }
+      if (u.type === 'unicorn' || u.type === 'elephant') u.chargeMomentum = 0;
+      return;
+    }
+
     if (u.type === 'trex') {
       u.attackCount++;
-      const nearbyUnits = enemyUnits.filter((e) => Math.hypot(e.x - u.x, e.z - u.z) <= u.def.stompRadius);
+      const nearbyUnits = enemyUnits.filter((e) => !e.garrisonOutpostId && Math.hypot(e.x - u.x, e.z - u.z) <= u.def.stompRadius);
       const nearbyNests = enemyNests.filter((n) => Math.hypot(n.x - u.x, n.z - u.z) <= u.def.stompRadius + 1.1);
 
       // Alternate cleanly between devastating Chomp & Seismic Stomp so T-Rex always devours foes in crowds!
@@ -2472,6 +2822,7 @@ export class BattleEngine {
       }
 
       for (const e of enemyUnits) {
+        if (e.garrisonOutpostId) continue;
         const dx = e.x - u.x;
         const dz = e.z - u.z;
         const d = Math.hypot(dx, dz) || 0.01;
@@ -2482,7 +2833,8 @@ export class BattleEngine {
       }
       for (let i = this.terrain.length - 1; i >= 0; i--) {
         const t = this.terrain[i];
-        if (!t.alive || (t.type !== 'wall' && t.type !== 'tree')) continue;
+        if (!t.alive || (t.type !== 'wall' && t.type !== 'tree' && t.type !== 'outpost')) continue;
+        if (t.type === 'outpost' && t.owner === u.team) continue;
         if (Math.hypot(t.x - u.x, t.z - u.z) <= u.def.cleaveRadius + t.radius) {
           this.damageTerrain(t, baseDmg * 1.15, false);
         }
@@ -2502,7 +2854,7 @@ export class BattleEngine {
         this.damageUnit(target, u.def.damage * mult, u, nx, nz, u.def.knockback, { isExplosive: true });
       }
       for (const e of enemyUnits) {
-        if (e.id === target.id) continue;
+        if (e.id === target.id || e.garrisonOutpostId) continue;
         const dx = e.x - u.x;
         const dz = e.z - u.z;
         const d = Math.hypot(dx, dz) || 0.01;
@@ -2577,6 +2929,20 @@ export class BattleEngine {
 
     let dmg = amount;
 
+    // Fort Defense Buff: 35% incoming damage reduction while fighting inside a Fort owned by your team!
+    if (this.isInFriendlyFort(target)) {
+      dmg *= 0.65;
+      if (Math.random() < 0.32) {
+        this.effects.spawnHitPuff(
+          target.x,
+          getTerrainHeight(target.x, target.z) + 0.95,
+          target.z,
+          target.team === 'A' ? 0x73b3ff : 0xff8792,
+          2
+        );
+      }
+    }
+
     // Roman Shield Wall blocks 45% of non-fire, non-explosive attacks!
     if (target.type === 'roman' && target.shieldWallActive && !opts.isFire && !opts.isExplosive) {
       dmg *= 0.55;
@@ -2637,6 +3003,15 @@ export class BattleEngine {
 
   killUnit(u, attacker, dirX, dirZ) {
     u.alive = false;
+    if (u.garrisonOutpostId) {
+      const op = this.terrain.find((t) => t.id === u.garrisonOutpostId && t.type === 'outpost');
+      if (op) {
+        const oi = op.occupants.indexOf(u.id);
+        if (oi !== -1) op.occupants.splice(oi, 1);
+      }
+      u.garrisonOutpostId = null;
+      u.yOffset = 0;
+    }
     if (attacker) {
       if (attacker.team === 'A') this.stats.killsA++;
       else this.stats.killsB++;
@@ -2838,9 +3213,10 @@ export class BattleEngine {
     // O(N) spatial-grid separation: checks only immediate neighboring cells (scales smoothly to 600+ units!)
     for (let i = 0; i < alive.length; i++) {
       const a = alive[i];
+      if (a.garrisonOutpostId) continue;
       const searchR = a.def.radius + 1.85;
       this.forEachNearby(a.x, a.z, searchR, (b) => {
-        if (b.id <= a.id) return;
+        if (b.id <= a.id || b.garrisonOutpostId) return;
         const dx = b.x - a.x;
         const dz = b.z - a.z;
         const minDist = (a.def.radius + b.def.radius) * 0.92;
@@ -2865,7 +3241,7 @@ export class BattleEngine {
   animateUnitModel(u, dt) {
     const root = u.model.root;
     const parts = u.model.parts;
-    const baseY = getTerrainHeight(u.x, u.z);
+    const baseY = getTerrainHeight(u.x, u.z) + (u.yOffset || 0);
 
     // Joyful celebratory victory dance for all surviving units after battle ends!
     if (this.finished && u.alive && u.team === this.winner) {

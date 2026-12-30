@@ -146,6 +146,225 @@ export function createTerrainPropModel(type, x = 0, z = 0, rotationY = 0, forThu
     return { root };
   }
 
+  if (type === 'fort') {
+    root.position.set(x, baseY, z);
+    root.rotation.y = rotationY;
+
+    const stoneMat = toyMat(0xa5abb5, 0.74, 0.04);
+    const darkStoneMat = toyMat(0x7c838f, 0.8, 0.04);
+    const woodMat = toyMat(0x8d5b3c, 0.72, 0.03);
+    const goldMat = toyMat(0xe5b84b, 0.4, 0.35);
+
+    // Chunky central stone bastion keep
+    const keep = new THREE.Mesh(GEO.box, stoneMat);
+    keep.scale.set(3.0, 1.35, 3.0);
+    keep.position.y = 0.68;
+    keep.castShadow = true;
+    keep.receiveShadow = true;
+    root.add(keep);
+
+    // Inner courtyard recess & upper stone trim
+    const trim = new THREE.Mesh(GEO.box, darkStoneMat);
+    trim.scale.set(3.16, 0.2, 3.16);
+    trim.position.y = 1.42;
+    trim.castShadow = true;
+    trim.receiveShadow = true;
+    root.add(trim);
+
+    // 4 stout corner castle turrets with crenellations
+    for (const [cx, cz] of [[-1.45, -1.45], [1.45, -1.45], [-1.45, 1.45], [1.45, 1.45]]) {
+      const turret = new THREE.Mesh(GEO.cyl, stoneMat);
+      turret.scale.set(0.62, 1.95, 0.62);
+      turret.position.set(cx, 0.98, cz);
+      turret.castShadow = true;
+      turret.receiveShadow = true;
+      root.add(turret);
+
+      const cap = new THREE.Mesh(GEO.cyl, darkStoneMat);
+      cap.scale.set(0.7, 0.24, 0.7);
+      cap.position.set(cx, 2.02, cz);
+      cap.castShadow = true;
+      cap.receiveShadow = true;
+      root.add(cap);
+    }
+
+    // Timber reinforced front gatehouse door
+    const gate = new THREE.Mesh(GEO.box, woodMat);
+    gate.scale.set(0.95, 0.95, 0.22);
+    gate.position.set(0, 0.48, 1.48);
+    root.add(gate);
+
+    // Central flagpole + dynamic team banner (starts neutral cream, flips Blue/Red on capture!)
+    const pole = new THREE.Mesh(GEO.cyl, woodMat);
+    pole.scale.set(0.08, 3.4, 0.08);
+    pole.position.set(0, 2.55, 0);
+    pole.castShadow = true;
+    root.add(pole);
+
+    const finial = new THREE.Mesh(GEO.sphereLow, goldMat);
+    finial.scale.setScalar(0.16);
+    finial.position.set(0, 4.28, 0);
+    root.add(finial);
+
+    const flagPivot = new THREE.Group();
+    flagPivot.position.set(0, 3.78, 0);
+    // Dedicated per-instance material so capturing one Fort never mutates other Forts/Outposts!
+    const flagMat = new THREE.MeshStandardMaterial({ color: 0xefe6d0, roughness: 0.55, metalness: 0.05 });
+    const flagMesh = new THREE.Mesh(GEO.box, flagMat);
+    flagMesh.scale.set(1.45, 0.78, 0.09);
+    flagMesh.position.set(0.74, 0, 0);
+    flagMesh.castShadow = true;
+    flagPivot.add(flagMesh);
+    root.add(flagPivot);
+
+    // Ground defense aura ring (only on live battlefield, hidden in thumbnail!)
+    let auraRing = null;
+    let auraMat = null;
+    if (!forThumbnail) {
+      const auraGeo = new THREE.RingGeometry(6.75, 7.2, 48);
+      auraGeo.rotateX(-Math.PI / 2);
+      const pos = auraGeo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const lx = pos.getX(i);
+        const lz = pos.getZ(i);
+        const wy = getTerrainHeight(x + lx, z + lz) - baseY + 0.09;
+        pos.setY(i, wy);
+      }
+      auraGeo.computeVertexNormals();
+      auraMat = new THREE.MeshBasicMaterial({
+        color: 0xe6d6ad,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      auraRing = new THREE.Mesh(auraGeo, auraMat);
+      root.add(auraRing);
+    }
+
+    return { root, flag: flagPivot, flagMat, auraRing, auraMat };
+  }
+
+  if (type === 'outpost') {
+    root.position.set(x, baseY, z);
+    root.rotation.y = rotationY;
+
+    const stoneMat = toyMat(0x8e95a1, 0.78, 0.04);
+    const timberMat = toyMat(0x9a653c, 0.72, 0.03);
+    const darkWoodMat = toyMat(0x6e4425, 0.78, 0.03);
+    const plankMat = toyMat(0xba824f, 0.68, 0.02);
+
+    // Solid stone footing
+    const base = new THREE.Mesh(GEO.box, stoneMat);
+    base.scale.set(2.7, 0.55, 2.7);
+    base.position.y = 0.28;
+    base.castShadow = true;
+    base.receiveShadow = true;
+    root.add(base);
+
+    // 4 tall wooden watchtower support stilts
+    for (const [px, pz] of [[-1.08, -1.08], [1.08, -1.08], [-1.08, 1.08], [1.08, 1.08]]) {
+      const post = new THREE.Mesh(GEO.box, timberMat);
+      post.scale.set(0.28, 3.0, 0.28);
+      post.position.set(px, 1.72, pz);
+      post.castShadow = true;
+      post.receiveShadow = true;
+      root.add(post);
+    }
+
+    // Horizontal cross-braces halfway up the tower
+    for (const [bx, bz, sx, sz] of [
+      [0, 1.08, 2.25, 0.16],
+      [0, -1.08, 2.25, 0.16],
+      [1.08, 0, 0.16, 2.25],
+      [-1.08, 0, 0.16, 2.25],
+    ]) {
+      const brace = new THREE.Mesh(GEO.box, darkWoodMat);
+      brace.scale.set(sx, 0.18, sz);
+      brace.position.set(bx, 1.65, bz);
+      brace.castShadow = true;
+      root.add(brace);
+    }
+
+    // Front wooden access ladder
+    for (const lx of [-0.26, 0.26]) {
+      const rail = new THREE.Mesh(GEO.box, darkWoodMat);
+      rail.scale.set(0.08, 2.9, 0.08);
+      rail.position.set(lx, 1.6, 1.24);
+      rail.rotation.x = -0.1;
+      root.add(rail);
+    }
+    for (let r = 0; r < 6; r++) {
+      const rung = new THREE.Mesh(GEO.box, plankMat);
+      rung.scale.set(0.56, 0.07, 0.07);
+      rung.position.set(0, 0.65 + r * 0.44, 1.28 - r * 0.04);
+      root.add(rung);
+    }
+
+    // Wide elevated sniper deck (y = 3.1) for up to 10 ranged units!
+    const deck = new THREE.Mesh(GEO.box, plankMat);
+    deck.scale.set(3.25, 0.28, 3.25);
+    deck.position.y = 3.02;
+    deck.castShadow = true;
+    deck.receiveShadow = true;
+    root.add(deck);
+
+    // Low wooden parapet walls around the sniper deck
+    const railDefs = [
+      [0, -1.55, 3.25, 0.52, 0.18],
+      [0, 1.55, 3.25, 0.52, 0.18],
+      [-1.55, 0, 0.18, 0.52, 3.0],
+      [1.55, 0, 0.18, 0.52, 3.0],
+    ];
+    for (const [rx, rz, sx, sy, sz] of railDefs) {
+      const rail = new THREE.Mesh(GEO.box, timberMat);
+      rail.scale.set(sx, sy, sz);
+      rail.position.set(rx, 3.4, rz);
+      rail.castShadow = true;
+      rail.receiveShadow = true;
+      root.add(rail);
+    }
+
+    // Corner pennant flagpole (flips to occupying team's color!)
+    const pole = new THREE.Mesh(GEO.cyl, darkWoodMat);
+    pole.scale.set(0.06, 1.85, 0.06);
+    pole.position.set(1.48, 4.18, -1.48);
+    root.add(pole);
+
+    const flagPivot = new THREE.Group();
+    flagPivot.position.set(1.48, 4.82, -1.48);
+    // Dedicated per-instance material so each Outpost flag independently reflects its garrison team!
+    const flagMat = new THREE.MeshStandardMaterial({ color: 0xefe6d0, roughness: 0.55, metalness: 0.05 });
+    const flagMesh = new THREE.Mesh(GEO.box, flagMat);
+    flagMesh.scale.set(0.95, 0.48, 0.07);
+    flagMesh.position.set(0.48, 0, 0);
+    flagPivot.add(flagMesh);
+    root.add(flagPivot);
+
+    // 3D Health Bar (hidden until tower takes damage!)
+    let hpBarGroup = null;
+    let hpBarFill = null;
+    if (!forThumbnail) {
+      hpBarGroup = new THREE.Group();
+      hpBarGroup.position.set(0, 5.55, 0);
+      hpBarGroup.visible = false;
+
+      const bg = new THREE.Mesh(
+        GEO.box,
+        new THREE.MeshBasicMaterial({ color: 0x1b202b, transparent: true, opacity: 0.78 })
+      );
+      bg.scale.set(2.4, 0.24, 0.08);
+      hpBarGroup.add(bg);
+
+      hpBarFill = new THREE.Mesh(GEO.box, new THREE.MeshBasicMaterial({ color: 0xf59e0b }));
+      hpBarFill.scale.set(2.28, 0.16, 0.1);
+      hpBarGroup.add(hpBarFill);
+      root.add(hpBarGroup);
+    }
+
+    return { root, flag: flagPivot, flagMat, hpBarGroup, hpBarFill };
+  }
+
   // Default: 'tree' — lush sculpted toy-box tree with optional burning flame aura!
   root.position.set(x, baseY, z);
   root.rotation.y = rotationY;

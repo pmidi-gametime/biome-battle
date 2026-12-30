@@ -227,7 +227,7 @@ export class SwarmInstancedRenderer {
       const u = units[i];
       if (!u.alive || !u.isInstanced || u.burrowState === 'digging') continue;
 
-      const baseY = getTerrainHeight(u.x, u.z);
+      const baseY = getTerrainHeight(u.x, u.z) + (u.yOffset || 0);
       let popScale = 1;
       if (u.popProgress < 1) {
         const t = u.popProgress;

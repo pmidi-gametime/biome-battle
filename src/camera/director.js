@@ -69,8 +69,8 @@ export class CameraDirector {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
     const aspect = this.camera.aspect || vw / Math.max(1, vh);
-    // Account for both left & right sidebars (~220px each on desktop, ~188px on compact) so the full 72x48 plains clears them!
-    const sideW = vw <= 1100 ? 192 : Math.max(206, Math.min(246, vw * 0.16 + 14));
+    // Account for both left & right sidebars (~230px each on desktop, ~204px on compact) so the full 72x48 plains clears them!
+    const sideW = vw <= 1100 ? 204 : Math.max(218, Math.min(280, vw * 0.185 + 12));
     const clearFrac = Math.max(0.46, (vw - sideW * 2) / Math.max(1, vw));
     const halfFovRad = THREE.MathUtils.degToRad((this.camera.fov || 42) * 0.5);
     const tanH = Math.tan(halfFovRad) * aspect;

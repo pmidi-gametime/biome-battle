@@ -645,9 +645,37 @@ export const TERRAIN_DEFS = {
     cursorColor: 0x4ca64c,
     shortDesc: 'Weave through wooded cover—can catch fire from Flamethrowers, Tanks & Mages!',
   },
+  fort: {
+    id: 'fort',
+    name: 'Fort',
+    category: 'terrain',
+    role: 'Capture • Defense',
+    radius: 2.15,
+    auraRadius: 7.2,
+    defenseMult: 0.65,
+    brushSpacing: 5.4,
+    brushRadius: 2.4,
+    cursorColor: 0xd4a44a,
+    shortDesc: 'Capturable stone bastion! Whichever team holds it gains a 35% defense buff while fighting nearby.',
+  },
+  outpost: {
+    id: 'outpost',
+    name: 'Outpost',
+    category: 'terrain',
+    role: 'Tower • 2× Range',
+    radius: 1.8,
+    hp: 260,
+    maxOccupants: 10,
+    rangeMult: 2.0,
+    deckHeight: 3.1,
+    brushSpacing: 4.8,
+    brushRadius: 2.1,
+    cursorColor: 0xc28a4b,
+    shortDesc: 'Watchtower for up to 10 same-team ranged units (no Tanks/Cyclops) granting 2× attack range! Minor fall damage if destroyed.',
+  },
 };
 
-export const TERRAIN_ORDER = ['wall', 'lake', 'mud', 'tree'];
+export const TERRAIN_ORDER = ['wall', 'lake', 'mud', 'tree', 'fort', 'outpost'];
 
 export const UPCOMING_UNITS = [];
 

@@ -72,9 +72,11 @@ export class TerrainNavigator {
       B: createFieldBuffers(),
     };
 
-    // Cached alive lakes & walls for fast tactical lookups
+    // Cached alive lakes, walls, forts & outposts for fast tactical lookups
     this.lakes = [];
     this.walls = [];
+    this.forts = [];
+    this.outposts = [];
 
     this.baseCost.fill(1.0);
     this.breachCost.fill(1.0);
@@ -93,6 +95,8 @@ export class TerrainNavigator {
     this.hasLakes = false;
     this.lakes.length = 0;
     this.walls.length = 0;
+    this.forts.length = 0;
+    this.outposts.length = 0;
   }
 
   worldToCol(x) {
@@ -124,6 +128,8 @@ export class TerrainNavigator {
 
     this.lakes.length = 0;
     this.walls.length = 0;
+    this.forts.length = 0;
+    this.outposts.length = 0;
 
     if (!terrainList || terrainList.length === 0) {
       this.hasTerrain = false;
@@ -140,10 +146,13 @@ export class TerrainNavigator {
 
       if (t.type === 'lake') this.lakes.push(t);
       else if (t.type === 'wall') this.walls.push(t);
+      else if (t.type === 'fort') this.forts.push(t);
+      else if (t.type === 'outpost') this.outposts.push(t);
 
       // Stamp affected cell bounding box
       const influenceR =
         t.type === 'wall' ? t.radius + 1.35 :
+        t.type === 'fort' || t.type === 'outpost' ? t.radius + 0.5 :
         t.type === 'tree' ? t.radius + 0.6 :
         t.radius + 0.35;
 
@@ -172,6 +181,12 @@ export class TerrainNavigator {
               // Mild wall-corner clearance bias so troops round corners smoothly
               if (this.baseCost[idx] < 1.35) this.baseCost[idx] = 1.35;
               if (this.breachCost[idx] < 1.35) this.breachCost[idx] = 1.35;
+            }
+          } else if (t.type === 'fort' || t.type === 'outpost') {
+            if (d <= t.radius - 0.1) {
+              this.wallMask[idx] = 1;
+              this.baseCost[idx] = INF;
+              if (this.breachCost[idx] < 12.0) this.breachCost[idx] = 12.0;
             }
           } else if (t.type === 'tree') {
             if (d <= t.radius + 0.22) {

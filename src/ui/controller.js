@@ -31,6 +31,8 @@ const UNIT_ICONS = {
   lake: '🌊',
   mud: '🟤',
   tree: '🌳',
+  fort: '🏰',
+  outpost: '🗼',
 };
 
 export class UIController {
@@ -161,7 +163,6 @@ export class UIController {
         card.innerHTML = `
           <span class="unit-icon">${iconHtml}</span>
           <span class="unit-name">${def.name}</span>
-          <span class="unit-sub">${def.role.split('•')[0].trim()}</span>
         `;
         card.addEventListener('click', () => {
           this.selectedKind = 'terrain';
