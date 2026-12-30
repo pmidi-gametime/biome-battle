@@ -372,10 +372,34 @@ export class BattleEngine {
     if (!this.finished && (!aliveA || !aliveB)) {
       this.finished = true;
       this.winner = aliveA ? 'A' : aliveB ? 'B' : 'DRAW';
+      this.victorySparkleTimer = 0.6;
       if (this.winner === 'DRAW') {
         this.onFeedEvent('🤝 Mutual wipeout! The plains fall silent.', 'neutral');
       } else {
         this.onFeedEvent(`🏆 ${TEAMS[this.winner].label} claims the Plains!`, this.winner);
+        this.effects.sound.playVictoryFanfare();
+        // Burst celebratory confetti over up to 8 surviving champions!
+        const winners = this.units.filter((u) => u.alive && u.team === this.winner && u.burrowState !== 'digging');
+        const step = Math.max(1, Math.floor(winners.length / 8));
+        for (let i = 0; i < winners.length; i += step) {
+          const w = winners[i];
+          w.fleeTimer = 0;
+          if (w.model.parts.panicBadge) w.model.parts.panicBadge.visible = false;
+          this.effects.spawnVictoryConfetti(w.x, w.z, TEAMS[this.winner].colorInt, 9);
+        }
+      }
+    }
+
+    // Periodic celebratory confetti sparkles over surviving winners
+    if (this.finished && this.winner && this.winner !== 'DRAW') {
+      this.victorySparkleTimer -= dt;
+      if (this.victorySparkleTimer <= 0) {
+        this.victorySparkleTimer = 0.75;
+        const winners = this.units.filter((u) => u.alive && u.team === this.winner && u.burrowState !== 'digging');
+        if (winners.length > 0) {
+          const champ = winners[Math.floor(Math.random() * winners.length)];
+          this.effects.spawnVictoryConfetti(champ.x, champ.z, TEAMS[this.winner].colorInt, 5);
+        }
       }
     }
 
@@ -707,8 +731,13 @@ export class BattleEngine {
     }
 
     if (enemyUnits.length === 0 && enemyNests.length === 0) {
-      u.walkPhase += dt * 6;
+      // Clear any leftover battle panic/burn/red-eye states and celebrate!
+      u.fleeTimer = 0;
+      u.burnTimer = 0;
+      if (u.model.parts.panicBadge) u.model.parts.panicBadge.visible = false;
+      if (u.model.parts.fireAura) u.model.parts.fireAura.visible = false;
       if (u.type === 'rat') u.redEyesActive = false;
+      u.walkPhase += dt * 11;
       return;
     }
 
@@ -1738,6 +1767,12 @@ export class BattleEngine {
     const parts = u.model.parts;
     const baseY = getTerrainHeight(u.x, u.z);
 
+    // Joyful celebratory victory dance for all surviving units after battle ends!
+    if (this.finished && u.alive && u.team === this.winner) {
+      this.animateVictoryDance(u, baseY, dt);
+      return;
+    }
+
     const hopAmp =
       u.type === 'tank' ? 0.025 :
       u.type === 'ant' || u.type === 'rat' ? 0.06 :
@@ -1943,6 +1978,128 @@ export class BattleEngine {
       root.scale.set(sq, 1 / sq, sq);
     } else if (u.popProgress >= 1) {
       root.scale.set(1, 1, 1);
+    }
+  }
+
+  animateVictoryDance(u, baseY, dt) {
+    const root = u.model.root;
+    const parts = u.model.parts;
+    const phase = this.elapsed * 13.5 + u.id * 1.9;
+    const bounce = Math.abs(Math.sin(phase));
+    const sway = Math.sin(phase * 0.5);
+
+    parts.body.position.set(0, 0, 0);
+    parts.body.rotation.set(0, 0, 0);
+    if (parts.muzzleFlash) parts.muzzleFlash.visible = false;
+    if (parts.panicBadge) parts.panicBadge.visible = false;
+    if (parts.fireAura) parts.fireAura.visible = false;
+
+    const jumpHeight =
+      u.type === 'tank' ? 0.14 :
+      u.type === 'trex' || u.type === 'cyclops' ? 0.42 :
+      u.type === 'ant' || u.type === 'rat' ? 0.24 : 0.46;
+
+    root.position.set(u.x, baseY + bounce * jumpHeight, u.z);
+    // Gentle cheerful squash-and-stretch on landing & jumping!
+    const stretch = 1 + (bounce - 0.35) * 0.14;
+    const squash = 1 / Math.sqrt(stretch);
+    root.scale.set(squash, stretch, squash);
+
+    // Subtle festive side-to-side shimmy
+    parts.body.rotation.z = sway * (u.type === 'tank' ? 0.05 : 0.16);
+
+    if (u.type === 'trex') {
+      // Mighty Jurassic victory roar: head tilted skyward, jaw wide open, tail wagging!
+      parts.body.rotation.x = -0.18 - bounce * 0.12;
+      if (parts.head) parts.head.rotation.x = -0.35;
+      if (parts.lowerJaw) parts.lowerJaw.rotation.x = 0.48 + bounce * 0.28;
+      if (parts.tail) parts.tail.rotation.y = Math.sin(phase * 1.4) * 0.55;
+      if (parts.legs) {
+        parts.legs[0].rotation.x = -bounce * 0.35;
+        parts.legs[1].rotation.x = bounce * 0.35;
+      }
+    } else if (u.type === 'cyclops') {
+      // Hoists giant club & boulder arm skyward in victory!
+      if (parts.clubArm) parts.clubArm.rotation.x = -2.2 - bounce * 0.55;
+      if (parts.throwArm) parts.throwArm.rotation.x = -2.0 + bounce * 0.45;
+      if (parts.handBoulder) parts.handBoulder.visible = true;
+      if (parts.legs) {
+        parts.legs[0].rotation.x = sway * 0.35;
+        parts.legs[1].rotation.x = -sway * 0.35;
+      }
+    } else if (u.type === 'ape') {
+      // Triumphant gorilla chest-beat & double fist-pump!
+      if (parts.arms) {
+        parts.arms[0].rotation.x = -2.35 + Math.sin(phase * 1.3) * 0.55;
+        parts.arms[1].rotation.x = -2.35 - Math.sin(phase * 1.3) * 0.55;
+      }
+      if (parts.legs) {
+        parts.legs[0].rotation.x = -bounce * 0.3;
+        parts.legs[1].rotation.x = -bounce * 0.3;
+      }
+    } else if (u.type === 'tank') {
+      // Joyful 360° turret victory spin!
+      u.turretAngle += dt * 4.5;
+      if (parts.turret) parts.turret.rotation.y = u.turretAngle - u.facing;
+      if (parts.barrelGroup) parts.barrelGroup.position.z = 0.62;
+    } else if (u.type === 'unicorn') {
+      // Magical prancing rear-up with rainbow tail swish!
+      parts.body.rotation.x = -0.22 - bounce * 0.25;
+      if (parts.head) parts.head.rotation.x = -0.32;
+      if (parts.legs) {
+        parts.legs[0].rotation.x = -0.85 * bounce;
+        parts.legs[1].rotation.x = -0.75 * bounce;
+        parts.legs[2].rotation.x = 0.25 * bounce;
+        parts.legs[3].rotation.x = 0.25 * bounce;
+      }
+      if (parts.tail) parts.tail.rotation.x = 0.35 + Math.sin(phase * 1.6) * 0.35;
+    } else if (u.type === 'roman') {
+      // Saluting Gladius sword & shield pump!
+      if (parts.sword) {
+        parts.sword.rotation.x = -1.1 - bounce * 0.45;
+        parts.sword.position.z = 0.22;
+      }
+      if (parts.shield) parts.shield.position.y = 0.82 + bounce * 0.22;
+    } else if (u.type === 'soldier') {
+      // Rifle raised high in victory cheer!
+      if (parts.weapon) {
+        parts.weapon.rotation.x = -1.05 - bounce * 0.45;
+        parts.weapon.position.z = 0.18;
+      }
+    } else if (u.type === 'flamethrower') {
+      // Victory wand salute + celebratory bright pilot flame!
+      if (parts.weapon) parts.weapon.rotation.x = -0.95 - bounce * 0.4;
+      if (parts.pilotFlame) {
+        const s = 1.6 + bounce * 0.9;
+        parts.pilotFlame.scale.set(0.09 * s, 0.14 * s, 0.09 * s);
+      }
+    } else if (u.type === 'zombie') {
+      // Goofy happy zombie victory wave!
+      if (parts.arms) {
+        parts.arms[0].rotation.x = -1.8 + Math.sin(phase) * 0.65;
+        parts.arms[1].rotation.x = -1.8 - Math.sin(phase) * 0.65;
+      }
+    } else if (u.type === 'cat') {
+      // Happy playful zoomie hops & tail wag!
+      if (parts.torso) parts.torso.position.y = 0.38;
+      if (parts.tail) parts.tail.rotation.z = Math.sin(phase * 1.8) * 0.55;
+      if (parts.legs) {
+        parts.legs[0].rotation.x = -bounce * 0.65;
+        parts.legs[1].rotation.x = -bounce * 0.65;
+      }
+    } else if (u.type === 'rat') {
+      if (parts.eyeMat) parts.eyeMat.color.setHex(0x1a1c22);
+      if (parts.tail) parts.tail.rotation.y = Math.sin(phase * 2.0) * 0.65;
+    } else if (u.type === 'ant') {
+      if (parts.mandibles) {
+        parts.mandibles[0].rotation.z = 0.35 + bounce * 0.45;
+        parts.mandibles[1].rotation.z = -0.35 - bounce * 0.45;
+      }
+      if (parts.legs) {
+        for (let i = 0; i < parts.legs.length; i++) {
+          parts.legs[i].rotation.x = Math.sin(phase * 1.8 + i) * 0.55;
+        }
+      }
     }
   }
 

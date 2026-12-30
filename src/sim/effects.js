@@ -223,6 +223,26 @@ export class SoundSynth {
     osc.start(t);
     osc.stop(t + 0.095);
   }
+
+  playVictoryFanfare() {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5]; // C5 - E5 - G5 - C6 cheerful toy-box fanfare!
+    notes.forEach((freq, idx) => {
+      const start = t + idx * 0.095;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      const dur = idx === notes.length - 1 ? 0.42 : 0.16;
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.11, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(start);
+      osc.stop(start + dur + 0.02);
+    });
+  }
 }
 
 /**
@@ -674,6 +694,28 @@ export class EffectsManager {
     mesh.scale.setScalar(0.3);
     this.group.add(mesh);
     this.rings.push({ mesh, life: 0.42, maxLife: 0.42, maxRadius });
+  }
+
+  spawnVictoryConfetti(x, z, teamColorInt, count = 14) {
+    const y = getTerrainHeight(x, z) + 1.2;
+    const palette = [teamColorInt, 0xffd24c, 0xffffff, 0x52e07a, 0xff6b9d];
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.4 + Math.random() * 3.8;
+      this.spawnParticle(
+        x + (Math.random() - 0.5) * 1.2,
+        y + Math.random() * 0.8,
+        z + (Math.random() - 0.5) * 1.2,
+        Math.cos(ang) * spd,
+        4.2 + Math.random() * 4.5,
+        Math.sin(ang) * spd,
+        palette[i % palette.length],
+        0.13 + Math.random() * 0.09,
+        1.15 + Math.random() * 0.55,
+        6.5,
+        true
+      );
+    }
   }
 
   update(dt) {
