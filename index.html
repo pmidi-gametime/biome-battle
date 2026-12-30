@@ -64,13 +64,8 @@
         </div>
       </div>
 
-      <!-- Presets Quick Loader -->
-      <div class="top-right-actions">
-        <div class="presets-wrap" id="presets-wrap">
-          <button id="btn-presets" class="pill-btn">✨ Presets ▾</button>
-          <div id="presets-menu" class="presets-menu hidden"></div>
-        </div>
-      </div>
+      <!-- Right spacer keeps top-bar flex balanced while center scoreboard stays dead-center -->
+      <div class="top-right-spacer"></div>
     </header>
 
     <!-- TOP SETUP TOOLBAR (Draw / Erase / Move / Undo / Clear + Power Balance) -->
@@ -136,17 +131,28 @@
         <div class="palette-panel terrain-panel">
           <div class="panel-header">
             <span class="panel-title">🗺️ Terrain</span>
-            <button id="btn-random-terrain" class="panel-action-btn" title="Generate a fun randomized tactical terrain layout">🎲 Random</button>
+            <span class="panel-count">6</span>
           </div>
           <div id="palette-terrain" class="panel-grid"></div>
         </div>
       </aside>
 
-      <!-- BOTTOM FLOATING START BATTLE BUTTON -->
+      <!-- BOTTOM CENTER ACTION ROW: Randomize Terrain — Start Battle — Presets (Drop-Up) -->
       <div class="floating-cta-row">
-        <button id="btn-primary-cta" class="primary-cta battle floating-start">
+        <button id="btn-random-terrain" class="primary-cta setup-action-btn setup-secondary" title="Generate a fun randomized tactical terrain layout">
+          🎲 Randomize Terrain
+        </button>
+
+        <button id="btn-primary-cta" class="primary-cta battle setup-action-btn floating-start">
           ⚔️ START BATTLE
         </button>
+
+        <div class="presets-wrap" id="presets-wrap">
+          <button id="btn-presets" class="primary-cta setup-action-btn setup-secondary" title="Load a handcrafted preset matchup with terrain">
+            ✨ Presets ▴
+          </button>
+          <div id="presets-menu" class="presets-menu drop-up hidden"></div>
+        </div>
       </div>
     </section>
 
@@ -155,9 +161,9 @@
       <div class="bar-group">
         <span class="bar-label">Cam</span>
         <div class="cam-pills" id="cam-pills">
-          <button class="cam-btn active" data-cam="auto">🎬 Auto</button>
+          <button class="cam-btn" data-cam="auto">🎬 Auto</button>
           <button class="cam-btn" data-cam="wide">🏔️ Full Wide</button>
-          <button class="cam-btn" data-cam="manual">🕹️ Manual</button>
+          <button class="cam-btn active" data-cam="manual">🕹️ Manual</button>
         </div>
       </div>
 

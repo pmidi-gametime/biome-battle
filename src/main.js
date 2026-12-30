@@ -130,8 +130,8 @@ function requestStartBattle() {
 
   sound.unlock();
   victoryDelayTimer = 0;
-  director.setPreset('auto');
-  ui.setActiveCamera('auto');
+  director.setBattleDefaultManual();
+  ui.setActiveCamera('manual');
   setPhase('battle');
   engine.startBattle();
 }
@@ -139,8 +139,8 @@ function requestStartBattle() {
 function rematchBattle() {
   engine.restoreSavedRoster();
   victoryDelayTimer = 0;
-  director.setPreset('auto');
-  ui.setActiveCamera('auto');
+  director.setBattleDefaultManual();
+  ui.setActiveCamera('manual');
   setPhase('battle');
   engine.startBattle();
 }

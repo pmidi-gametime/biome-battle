@@ -12,7 +12,7 @@ export class CameraDirector {
   constructor(camera) {
     this.camera = camera;
     this.mode = 'plan'; // 'plan' | 'battle'
-    this.preset = 'auto'; // 'auto' | 'wide' | 'manual'
+    this.preset = 'manual'; // 'manual' (default) | 'auto' | 'wide'
 
     // Interactive Setup/Planning spherical camera state — centered cleanly between left/right unit panels!
     this.planTarget = new THREE.Vector3(0, 0, 1.4);
@@ -27,11 +27,12 @@ export class CameraDirector {
     this.desiredPos = this.pos.clone();
     this.desiredLook = this.look.clone();
 
-    // Manual battle spherical camera state
-    this.manualTarget = new THREE.Vector3(0, 0.5, 0);
+    // Manual battle spherical camera state (heroic low tabletop angle showing sky horizon & full arena!)
+    this.manualTarget = new THREE.Vector3(0, 0.5, -4.0);
     this.manualYaw = 0;
-    this.manualPitch = 0.72;
-    this.manualDist = 42;
+    this.manualPitch = 0.355;
+    this.manualDist = 71;
+    this.dollyIntroTimer = 0;
 
     this.driftTime = 0;
     this.statusLabel = 'Sandbox Setup';
@@ -45,7 +46,7 @@ export class CameraDirector {
     if (mode === 'battle') {
       this.driftTime = 0;
       if (this.preset === 'wide') this.statusLabel = 'Full Wide Cam';
-      else if (this.preset === 'manual') this.statusLabel = 'Manual Cam • Drag & Scroll';
+      else if (this.preset === 'manual') this.statusLabel = 'Manual Cam';
       else this.statusLabel = 'Auto Overview • Live';
     } else {
       this.statusLabel = 'Sandbox Setup';
@@ -59,7 +60,7 @@ export class CameraDirector {
       this.statusLabel = 'Full Wide Cam';
     } else if (preset === 'manual') {
       if (prev !== 'manual') this.syncManualFromCurrent();
-      this.statusLabel = 'Manual • Drag to Move, Scroll to Zoom';
+      this.statusLabel = 'Manual Cam';
     } else {
       this.statusLabel = 'Auto Overview • Live';
     }
@@ -122,7 +123,23 @@ export class CameraDirector {
     this.manualPitch = THREE.MathUtils.clamp(Math.atan2(offset.y, horiz), 0.22, 1.38);
   }
 
+  /**
+   * Starts battle in Manual mode and smoothly dollies down from the high setup view
+   * to the heroic low tabletop perspective (showing full diorama & sky horizon).
+   */
+  setBattleDefaultManual() {
+    this.preset = 'manual';
+    this.manualTarget.set(0, 0.5, -4.0);
+    this.manualYaw = 0;
+    this.manualPitch = 0.355;
+    const aspect = this.camera.aspect || 1.65;
+    this.manualDist = THREE.MathUtils.clamp(120 / Math.max(1.25, aspect), 66, 86);
+    this.dollyIntroTimer = 1.9;
+    this.statusLabel = 'Manual Cam';
+  }
+
   panManual(screenDx, screenDy) {
+    this.dollyIntroTimer = 0;
     if (this.preset !== 'manual') this.setPreset('manual');
     const panScale = this.manualDist * 0.0022;
     const sinY = Math.sin(this.manualYaw);
@@ -141,15 +158,17 @@ export class CameraDirector {
   }
 
   orbitManual(screenDx, screenDy) {
+    this.dollyIntroTimer = 0;
     if (this.preset !== 'manual') this.setPreset('manual');
     this.manualYaw -= screenDx * 0.006;
     this.manualPitch = THREE.MathUtils.clamp(this.manualPitch + screenDy * 0.005, 0.22, 1.38);
   }
 
   zoomManual(deltaY) {
+    this.dollyIntroTimer = 0;
     if (this.preset !== 'manual') this.setPreset('manual');
     const factor = 1 + THREE.MathUtils.clamp(deltaY * 0.0014, -0.25, 0.25);
-    this.manualDist = THREE.MathUtils.clamp(this.manualDist * factor, 10, 88);
+    this.manualDist = THREE.MathUtils.clamp(this.manualDist * factor, 10, 96);
   }
 
   update(dt, engine) {
@@ -167,8 +186,11 @@ export class CameraDirector {
       return;
     }
 
-    // --- MANUAL CAMERA (full user control, stays responsive even after victory!) ---
+    // --- MANUAL CAMERA (default battle view with smooth intro dolly-down & responsive user control!) ---
     if (this.preset === 'manual') {
+      if (this.dollyIntroTimer > 0) {
+        this.dollyIntroTimer = Math.max(0, this.dollyIntroTimer - dt);
+      }
       const horiz = Math.cos(this.manualPitch) * this.manualDist;
       const vert = Math.sin(this.manualPitch) * this.manualDist;
       this.desiredPos.set(
@@ -177,7 +199,8 @@ export class CameraDirector {
         this.manualTarget.z + Math.cos(this.manualYaw) * horiz
       );
       this.desiredLook.copy(this.manualTarget);
-      this.applySmoothing(dt, 10.0, engine.cameraShake * 0.1);
+      const stiffness = this.dollyIntroTimer > 0 ? 2.6 : 10.0;
+      this.applySmoothing(dt, stiffness, engine.cameraShake * 0.1);
       return;
     }
 
