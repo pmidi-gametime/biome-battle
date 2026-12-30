@@ -2140,18 +2140,24 @@ export class BattleEngine {
       return;
     }
 
-    // --- HYBRID SKIRMISHER: ROMAN SPEARMAN (2x Throw Range in Outpost! Uses Forts & evades Outpost fire!) ---
+    // --- HYBRID TACTICAL SKIRMISHER / CHARGER: ROMAN SPEARMAN ---
+    // Decides dynamically between mid-range javelin volleys and aggressive melee spear charges:
+    //  - When facing rival ranged units/Outposts (especially when out-ranged or losing a ranged trade),
+    //    most of the squad sprints forward (+24% charge speed) hurling spears on the run before skewering foes in melee,
+    //    while a reserve portion gives covering javelin fire (and charges in too if damaged)!
     if (u.type === 'roman_spearman') {
       const meleeDist = u.def.meleeRange + targetRadius * 0.85;
       const wallBetween = !garrisonOutpost && this.nav.hasWalls && this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
+
+      // Melee spear thrust whenever up close!
       if (!garrisonOutpost && dist <= meleeDist && !wallBetween) {
         faceDir(targetAngle);
-        this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 1.3 });
+        this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 1.5 });
         if (u.attackTimer <= 0) {
           u.attackTimer = u.def.meleeCooldown;
           u.attackAnim = 1.0;
-          if (targetIsNest) this.damageNest(target, u.def.damage * 1.1, u);
-          else if (targetIsOutpost) this.damageTerrain(target, u.def.damage * 1.15, false);
+          if (targetIsNest) this.damageNest(target, u.def.damage * 1.15, u);
+          else if (targetIsOutpost) this.damageTerrain(target, u.def.damage * 1.25, false);
           else {
             const mult = u.def.multipliers[target.type] || 1;
             this.damageUnit(target, u.def.damage * mult, u, nx, nz, u.def.knockback);
@@ -2159,6 +2165,48 @@ export class BattleEngine {
         }
         return;
       }
+
+      // Tactical decision: charge into melee vs hold mid-range skirmish line
+      const targetIsRanged =
+        targetIsOutpost ||
+        (!targetIsStruct &&
+          (target.type === 'elf_archer' ||
+            target.type === 'mage' ||
+            target.type === 'soldier' ||
+            target.type === 'terminator' ||
+            target.type === 'flamethrower' ||
+            target.type === 'tank' ||
+            target.type === 'roman_spearman'));
+      const outRanged =
+        Boolean(outpostThreat) ||
+        (!targetIsStruct && target.def.attackRange > u.def.attackRange + 0.4);
+      const hurtInShootout = u.hp < u.maxHp * 0.75;
+
+      // Split squad tactically against ranged foes: ~60-75% charge in while ~25-40% throw covering volleys!
+      const isAssaultRole = outRanged ? u.id % 4 !== 0 : u.id % 5 < 3;
+      const wantsMeleeCharge =
+        !garrisonOutpost &&
+        !wallBetween &&
+        (dist <= 5.2 ||
+          (targetIsRanged && (isAssaultRole || hurtInShootout)) ||
+          (outRanged && hurtInShootout));
+
+      if (!garrisonOutpost && wantsMeleeCharge) {
+        // Sprint aggressively into melee (+24% battle-charge speed) & hurl a running spear on the way in!
+        const chargeSpeed = u.def.speed * 1.24;
+        u.x += advance.x * chargeSpeed * stepDt;
+        u.z += advance.z * chargeSpeed * stepDt;
+        faceDir(moveAngle);
+        u.walkPhase += stepDt * 13.5;
+
+        if (dist <= effectiveRange && dist > meleeDist + 1.4 && u.attackTimer <= 0) {
+          this.throwRomanSpear(u, target, targetIsNest, targetIsOutpost);
+          this.hotspots.push({ x: target.x, z: target.z, weight: 1.5 });
+        }
+        return;
+      }
+
+      // Skirmisher mode: advance into javelin range, use Forts / evade Outpost fire, and hurl spears
       if (!garrisonOutpost && dist > effectiveRange * 0.88) {
         u.x += advance.x * u.def.speed * stepDt;
         u.z += advance.z * u.def.speed * stepDt;
