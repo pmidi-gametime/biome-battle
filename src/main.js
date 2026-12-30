@@ -1,6 +1,7 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { ARENA, TEAMS, UNIT_DEFS } from './config/units.js';
 import { createPlainsDiorama } from './scene/diorama.js';
+import { generateUnitThumbnails } from './scene/thumbnails.js';
 import { EffectsManager, SoundSynth } from './sim/effects.js';
 import { BattleEngine } from './sim/engine.js';
 import { CameraDirector } from './camera/director.js';
@@ -32,6 +33,7 @@ const engine = new BattleEngine(scene, effects, (msg, tag) => {
 // --- PLANNING STATE & BATTLE-DRAW BRUSH ---
 const BATTLE_SIM_SPEED = 0.4;
 let phase = 'plan'; // 'plan' | 'battle'
+let victoryDelayTimer = 0;
 let isDrawing = false;
 let lastStrokePos = null;
 let currentStrokeIds = [];
@@ -91,6 +93,7 @@ function requestStartBattle() {
   }
 
   sound.unlock();
+  victoryDelayTimer = 0;
   director.setPreset('auto');
   ui.setActiveCamera('auto');
   setPhase('battle');
@@ -99,6 +102,7 @@ function requestStartBattle() {
 
 function rematchBattle() {
   engine.restoreSavedRoster();
+  victoryDelayTimer = 0;
   director.setPreset('auto');
   ui.setActiveCamera('auto');
   setPhase('battle');
@@ -108,8 +112,11 @@ function rematchBattle() {
 function newBattle() {
   engine.clearAll();
   undoStack.length = 0;
+  victoryDelayTimer = 0;
   setPhase('plan');
 }
+
+const unitThumbnails = generateUnitThumbnails(128);
 
 ui = new UIController({
   onToggleMute: (m) => sound.setMuted(m),
@@ -132,7 +139,7 @@ ui = new UIController({
   onSelectCamera: (cam) => director.setPreset(cam),
   onRematch: () => rematchBattle(),
   onNewBattle: () => newBattle(),
-});
+}, unitThumbnails);
 
 // --- BATTLE-DRAW POINTER RAYCASTING ---
 function getGroundHit(clientX, clientY) {
@@ -305,13 +312,16 @@ function animate(now) {
   }
 
   if (phase === 'battle') {
+    if (engine.finished) {
+      victoryDelayTimer += rawDt;
+    }
     uiSyncTimer += rawDt;
     if (uiSyncTimer >= 0.12) {
       uiSyncTimer = 0;
       ui.updateCounts(engine.getTeamCounts());
       ui.updateBattleTelemetry(engine.elapsed, director.statusLabel);
-      if (engine.finished) {
-        ui.showVictory(engine.winner, engine.elapsed, engine.stats);
+      if (engine.finished && victoryDelayTimer >= 1.0) {
+        ui.showVictory(engine.winner);
       }
     }
   }

@@ -22,8 +22,9 @@ const UNIT_ICONS = {
 };
 
 export class UIController {
-  constructor(callbacks) {
+  constructor(callbacks, unitThumbnails = {}) {
     this.cb = callbacks;
+    this.unitThumbnails = unitThumbnails;
     this.phase = 'plan'; // 'plan' | 'battle'
     this.selectedUnit = 'ant';
     this.category = 'all';
@@ -69,13 +70,6 @@ export class UIController {
       btnNewBattle: document.getElementById('btn-new-battle'),
       victoryOverlay: document.getElementById('victory-overlay'),
       victoryBadge: document.getElementById('victory-badge'),
-      victorySubtitle: document.getElementById('victory-subtitle'),
-      statDuration: document.getElementById('stat-duration'),
-      statKills: document.getElementById('stat-kills'),
-      statAnts: document.getElementById('stat-ants'),
-      statZombies: document.getElementById('stat-zombies'),
-      statRainbows: document.getElementById('stat-rainbows'),
-      statRouted: document.getElementById('stat-routed'),
       btnVictoryRematch: document.getElementById('btn-victory-rematch'),
       btnVictoryNew: document.getElementById('btn-victory-new'),
     };
@@ -110,9 +104,13 @@ export class UIController {
       const card = document.createElement('button');
       card.className = `unit-card ${this.selectedUnit === id ? 'selected' : ''}`;
       card.dataset.unit = id;
+      const thumbUrl = this.unitThumbnails[id];
+      const iconHtml = thumbUrl
+        ? `<img class="unit-thumb" src="${thumbUrl}" alt="${def.name}" />`
+        : `${UNIT_ICONS[id] || '🎲'}`;
       card.innerHTML = `
         <span class="unit-power">⚡${def.power}</span>
-        <span class="unit-icon">${UNIT_ICONS[id] || '🎲'}</span>
+        <span class="unit-icon">${iconHtml}</span>
         <span class="unit-name">${def.name}</span>
         <span class="unit-sub">${def.role.split('•')[0].trim()}</span>
       `;
@@ -212,7 +210,7 @@ export class UIController {
     }, 4800);
   }
 
-  showVictory(winner, elapsed, stats) {
+  showVictory(winner) {
     if (!this.el.victoryOverlay.classList.contains('hidden')) return;
     this.el.broadcastBar.classList.add('hidden');
     this.el.victoryOverlay.classList.remove('hidden');
@@ -220,25 +218,13 @@ export class UIController {
     if (winner === 'A') {
       this.el.victoryBadge.className = 'victory-badge blue';
       this.el.victoryBadge.textContent = '🏆 TEAM A VICTORY!';
-      this.el.victorySubtitle.textContent = 'Blue Team conquered the Open Plains';
     } else if (winner === 'B') {
       this.el.victoryBadge.className = 'victory-badge red';
       this.el.victoryBadge.textContent = '🏆 TEAM B VICTORY!';
-      this.el.victorySubtitle.textContent = 'Red Team conquered the Open Plains';
     } else {
       this.el.victoryBadge.className = 'victory-badge draw';
       this.el.victoryBadge.textContent = '🤝 MUTUAL WIPEOUT';
-      this.el.victorySubtitle.textContent = 'No survivors left on the plains!';
     }
-
-    const mins = Math.floor(elapsed / 60);
-    const secs = Math.floor(elapsed % 60);
-    this.el.statDuration.textContent = `${mins}:${String(secs).padStart(2, '0')}`;
-    this.el.statKills.textContent = stats.killsA + stats.killsB;
-    this.el.statAnts.textContent = stats.antsHatched;
-    this.el.statZombies.textContent = stats.zombiesTurned;
-    this.el.statRainbows.textContent = stats.rainbowSplashes;
-    if (this.el.statRouted) this.el.statRouted.textContent = stats.unitsRouted || 0;
   }
 
   setActiveCamera(cam) {

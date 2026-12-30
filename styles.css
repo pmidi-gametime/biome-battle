@@ -620,8 +620,21 @@ html, body {
 }
 
 .unit-icon {
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font-size: 24px;
   line-height: 1;
+}
+
+.unit-thumb {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 3px rgba(24, 34, 52, 0.18));
 }
 
 .unit-name {
@@ -872,81 +885,50 @@ html, body {
   background: rgba(255, 255, 255, 0.15);
 }
 
-/* --- VICTORY OVERLAY --- */
+/* --- VICTORY OVERLAY (Transparent Bottom Bar) --- */
 .victory-overlay {
   position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  background: rgba(20, 26, 38, 0.24);
+  left: 0;
+  right: 0;
+  bottom: 18px;
+  display: flex;
+  justify-content: center;
+  background: transparent;
   pointer-events: none;
   z-index: 30;
 }
 
 .victory-card {
   pointer-events: auto;
-  background: var(--cream-solid);
-  border: 2px solid var(--border);
-  border-radius: 26px;
-  padding: 26px 32px;
-  text-align: center;
-  box-shadow: 0 24px 60px rgba(15, 22, 36, 0.28);
-  min-width: 390px;
-  animation: popUp 0.3s cubic-bezier(0.2, 0.9, 0.3, 1.15);
+  background: transparent;
+  border: none;
+  padding: 6px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  animation: popUp 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.15);
 }
 
 @keyframes popUp {
-  from { opacity: 0; transform: scale(0.88) translateY(16px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
+  from { opacity: 0; transform: translateY(16px) scale(0.95); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .victory-badge {
   display: inline-block;
-  padding: 6px 16px;
+  padding: 9px 22px;
   border-radius: 999px;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 900;
-  letter-spacing: 0.9px;
+  letter-spacing: 1px;
   color: #fff;
+  box-shadow: 0 8px 24px rgba(15, 22, 36, 0.34);
 }
 
 .victory-badge.blue { background: var(--blue); }
 .victory-badge.red { background: var(--red); }
 .victory-badge.draw { background: #64748b; }
-
-.victory-subtitle {
-  margin: 12px 0 18px;
-  font-size: 20px;
-  font-weight: 900;
-}
-
-.victory-stats {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 8px;
-  margin-bottom: 22px;
-}
-
-.vstat {
-  background: #f4f1e8;
-  border-radius: 14px;
-  padding: 10px 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.vstat-val {
-  font-size: 17px;
-  font-weight: 900;
-  color: var(--ink);
-}
-
-.vstat-lbl {
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--muted);
-}
 
 .victory-actions {
   display: flex;
