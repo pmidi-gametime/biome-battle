@@ -64,6 +64,8 @@ export class BattleEngine {
     this.hotspots = [];
     this.lastDramaEvent = null;
     this.cameraShake = 0;
+    this.outpostTacticsTimer = 0;
+    this.outpostStalemateTimer = { A: 0, B: 0 };
 
     // Pre-allocated spatial grid buckets (zero per-frame allocations)
     this.gridBuckets = Array.from({ length: GRID_COLS * GRID_ROWS }, () => []);
@@ -135,6 +137,8 @@ export class BattleEngine {
     this.hotspots = [];
     this.lastDramaEvent = null;
     this.cameraShake = 0;
+    this.outpostTacticsTimer = 0;
+    this.outpostStalemateTimer = { A: 0, B: 0 };
   }
 
   clearAll() {
@@ -351,6 +355,7 @@ export class BattleEngine {
       garrisonOutpostId: null,
       garrisonSlot: 0,
       yOffset: 0,
+      outpostCooldown: 0,
       // Unicorn charge
       chargeMomentum: 0,
       // Zombie infection
@@ -655,6 +660,9 @@ export class BattleEngine {
     const outpostsA = this.terrain.filter((t) => t.alive && t.type === 'outpost' && t.owner === 'A' && t.occupants.length > 0);
     const outpostsB = this.terrain.filter((t) => t.alive && t.type === 'outpost' && t.owner === 'B' && t.occupants.length > 0);
 
+    // Smart Outpost Garrison & Sally-Out Controller: prevents Outpost-only stalemates & dispatches attack waves!
+    this.updateOutpostTactics(surfaceA, surfaceB, nestsA, nestsB, outpostsA, outpostsB, dt);
+
     // Refresh terrain-aware flow fields (include enemy-occupied Outposts as attackable goals!)
     this.nav.update(dt, this.terrain, surfaceA, surfaceB, nestsA.concat(outpostsA), nestsB.concat(outpostsB));
 
@@ -785,6 +793,152 @@ export class BattleEngine {
       this.effects.spawnRingPulse(outpost.x, outpost.z, TEAMS[u.team].colorInt, 3.0);
     }
     return true;
+  }
+
+  ejectUnitFromOutpost(u, outpost, aimX, aimZ, cooldown = 18.0) {
+    if (!u || !outpost) return;
+    const idx = outpost.occupants.indexOf(u.id);
+    if (idx !== -1) outpost.occupants.splice(idx, 1);
+    u.garrisonOutpostId = null;
+    u.yOffset = 0;
+    u.outpostCooldown = cooldown;
+
+    // Place unit cleanly on dry ground on the enemy-facing side of the Outpost base
+    const dx = aimX - outpost.x;
+    const dz = aimZ - outpost.z;
+    const baseAng = Math.hypot(dx, dz) > 0.1 ? Math.atan2(dz, dx) : (u.team === 'A' ? 0 : Math.PI);
+    const spreadAng = baseAng + (Math.random() - 0.5) * 1.1;
+    const dist = outpost.radius + u.def.radius + 0.85;
+    const rawX = THREE.MathUtils.clamp(outpost.x + Math.cos(spreadAng) * dist, -ARENA.HALF_W + 1.4, ARENA.HALF_W - 1.4);
+    const rawZ = THREE.MathUtils.clamp(outpost.z + Math.sin(spreadAng) * dist, -ARENA.HALF_D + 1.4, ARENA.HALF_D - 1.4);
+    const safe = this.pushPointOutOfSolidTerrain(rawX, rawZ, u.def.radius);
+    u.x = safe.x;
+    u.z = safe.z;
+    u.prevX = safe.x;
+    u.prevZ = safe.z;
+    u.vx = Math.cos(spreadAng) * 2.2;
+    u.vz = Math.sin(spreadAng) * 2.2;
+    this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.4, u.z, 0xd9c293, 4);
+
+    if (outpost.occupants.length === 0) {
+      outpost.owner = null;
+      outpost.threatRange = 0;
+      if (outpost.model?.flagMat) outpost.model.flagMat.color.setHex(0xefe6d0);
+    }
+  }
+
+  /**
+   * Decides how many ranged units stay on 2x Outpost overwatch vs sally out to attack.
+   * Guarantees zero Outpost-vs-Outpost stalemates: if a team has no ground attackers left while
+   * enemies remain (especially when both teams are sitting inside Outposts), a strike squad exits
+   * to attack — and if that wave falls, more Outpost defenders exit until battle concludes!
+   */
+  updateOutpostTactics(surfaceA, surfaceB, nestsA, nestsB, outpostsA, outpostsB, dt) {
+    if (this.finished || this.nav.outposts.length === 0) return;
+
+    this.outpostTacticsTimer -= dt;
+    if (this.outpostTacticsTimer > 0) return;
+    const step = 0.45;
+    this.outpostTacticsTimer = step;
+
+    const evaluateTeam = (teamId, allies, enemies, enemyNests, enemyOutposts) => {
+      const garrisoned = [];
+      let groundCount = 0;
+      for (let i = 0; i < allies.length; i++) {
+        if (allies[i].garrisonOutpostId) garrisoned.push(allies[i]);
+        else groundCount++;
+      }
+      if (garrisoned.length === 0) {
+        this.outpostStalemateTimer[teamId] = 0;
+        return;
+      }
+
+      let enemyGroundCount = 0;
+      const enemyTargets = [];
+      for (let i = 0; i < enemies.length; i++) {
+        if (!enemies[i].garrisonOutpostId) {
+          enemyGroundCount++;
+          enemyTargets.push(enemies[i]);
+        }
+      }
+      for (let i = 0; i < enemyOutposts.length; i++) enemyTargets.push(enemyOutposts[i]);
+      for (let i = 0; i < enemyNests.length; i++) enemyTargets.push(enemyNests[i]);
+      if (enemyTargets.length === 0) return;
+
+      // Only need to sally out when this team has NO active ground attacking force left!
+      if (groundCount > 0) {
+        this.outpostStalemateTimer[teamId] = 0;
+        return;
+      }
+
+      // Check how many garrisoned units can currently shoot at least one enemy target from their Outpost
+      let canShootCount = 0;
+      const unitCanShoot = new Map();
+      for (let i = 0; i < garrisoned.length; i++) {
+        const u = garrisoned[i];
+        const maxR = u.def.attackRange * 2.0 + 1.8;
+        let canHit = false;
+        for (let j = 0; j < enemyTargets.length; j++) {
+          if (Math.hypot(enemyTargets[j].x - u.x, enemyTargets[j].z - u.z) <= maxR) {
+            canHit = true;
+            break;
+          }
+        }
+        unitCanShoot.set(u.id, canHit);
+        if (canHit) canShootCount++;
+      }
+
+      const bothOnlyInOutposts = enemyGroundCount === 0;
+      if (canShootCount > 0 && !bothOnlyInOutposts) {
+        // Enemy ground troops are still marching into our 2x sniper fire — hold the tower!
+        this.outpostStalemateTimer[teamId] = 0;
+        return;
+      }
+
+      this.outpostStalemateTimer[teamId] += step;
+      const triggerDelay = canShootCount === 0 ? 0.8 : 1.8;
+      if (this.outpostStalemateTimer[teamId] < triggerDelay) return;
+      this.outpostStalemateTimer[teamId] = 0;
+
+      // Decide how many to send out vs keep on overwatch:
+      // - If only 1 unit left in Outposts -> MUST exit and attack!
+      // - If nobody can shoot -> send ~55% (at least 1), keeping a reserve squad if >= 2
+      // - If snipers CAN provide covering fire -> send ~50% (shortest-range first!) to storm enemy Outpost
+      let toSend = 1;
+      if (garrisoned.length > 1) {
+        toSend = canShootCount === 0
+          ? Math.max(1, Math.ceil(garrisoned.length * 0.55))
+          : Math.max(1, Math.floor(garrisoned.length * 0.5));
+      }
+
+      // Sort shortest-range & unable-to-shoot units FIRST so longest-range snipers stay on the deck!
+      garrisoned.sort((a, b) => {
+        const hitA = unitCanShoot.get(a.id) ? 1 : 0;
+        const hitB = unitCanShoot.get(b.id) ? 1 : 0;
+        if (hitA !== hitB) return hitA - hitB;
+        return a.def.attackRange - b.def.attackRange;
+      });
+
+      // Compute enemy centroid so sallying units step out on the enemy-facing side
+      let ex = 0, ez = 0;
+      for (let i = 0; i < enemyTargets.length; i++) {
+        ex += enemyTargets[i].x;
+        ez += enemyTargets[i].z;
+      }
+      ex /= enemyTargets.length;
+      ez /= enemyTargets.length;
+
+      for (let i = 0; i < toSend && i < garrisoned.length; i++) {
+        const u = garrisoned[i];
+        const op = this.terrain.find((t) => t.id === u.garrisonOutpostId && t.alive && t.type === 'outpost');
+        if (op) {
+          this.ejectUnitFromOutpost(u, op, ex, ez, 20.0);
+        }
+      }
+    };
+
+    evaluateTeam('A', surfaceA, surfaceB, nestsB, outpostsB);
+    evaluateTeam('B', surfaceB, surfaceA, nestsA, outpostsA);
   }
 
   isInFriendlyFort(u) {
@@ -1444,6 +1598,7 @@ export class BattleEngine {
     u.hitFlash = Math.max(0, u.hitFlash - dt * 5.0);
     u.rallyGrace = Math.max(0, u.rallyGrace - dt);
     u.corneredFuryTimer = Math.max(0, u.corneredFuryTimer - dt);
+    u.outpostCooldown = Math.max(0, (u.outpostCooldown || 0) - dt);
 
     // Keep garrisoned ranged units anchored on their Outpost sniper deck (unless tower collapsed)
     let garrisonOutpost = null;
@@ -1649,13 +1804,40 @@ export class BattleEngine {
     }
 
     // --- OUTPOST BOARDING: Eligible ranged units (no Tanks/Cyclops!) rush nearby friendly/empty Outposts for 2x range! ---
-    if (!garrisonOutpost && this.canUseOutpost(u) && this.nav.outposts.length > 0 && u.fleeTimer <= 0) {
+    // Units recently ordered to sally out (outpostCooldown > 0) stay on the ground to attack instead of re-boarding!
+    if (!garrisonOutpost && u.outpostCooldown <= 0 && this.canUseOutpost(u) && this.nav.outposts.length > 0 && u.fleeTimer <= 0) {
+      // Keep at least a portion of our team on the ground if all enemies are out of Outpost range!
+      let otherGroundAllies = 0;
+      for (let i = 0; i < allies.length; i++) {
+        if (allies[i].id !== u.id && !allies[i].garrisonOutpostId) otherGroundAllies++;
+      }
+
       let bestOutpost = null;
       let bestODist = 18.0;
       for (let i = 0; i < this.nav.outposts.length; i++) {
         const op = this.nav.outposts[i];
         if (!op.alive || op.occupants.length >= (op.def.maxOccupants || 10)) continue;
         if (op.owner && op.owner !== u.team) continue;
+        // If no other ground allies remain, only board if an enemy is actually within 2x range of this Outpost!
+        if (otherGroundAllies === 0) {
+          const maxR = u.def.attackRange * 2.0 + 2.0;
+          let enemyInReach = false;
+          for (let j = 0; j < enemyUnits.length; j++) {
+            if (!enemyUnits[j].garrisonOutpostId && Math.hypot(enemyUnits[j].x - op.x, enemyUnits[j].z - op.z) <= maxR) {
+              enemyInReach = true;
+              break;
+            }
+          }
+          if (!enemyInReach) {
+            for (let j = 0; j < enemyOutposts.length; j++) {
+              if (Math.hypot(enemyOutposts[j].x - op.x, enemyOutposts[j].z - op.z) <= maxR) {
+                enemyInReach = true;
+                break;
+              }
+            }
+          }
+          if (!enemyInReach) continue;
+        }
         const d = Math.hypot(op.x - u.x, op.z - u.z);
         if (d < bestODist) {
           bestODist = d;
@@ -3222,27 +3404,14 @@ export class BattleEngine {
       this.effects.spawnHitPuff(target.x, ty + target.def.height * 0.5, target.z, 0xfff2dc, 3);
     }
 
-    // Volatile WWII Flamethrower Fuel Tank Rupture! Taking hits has a chance to pop the tank and blast nearby friends & foes!
+    // Volatile WWII Flamethrower Fuel Tank Rupture: exact 1-in-20 (5%) chance to explode whenever hit!
     if (
       target.type === 'flamethrower' &&
       target.hp > 0 &&
       !target.fuelExploded &&
-      attacker &&
-      dmg >= 2.2
+      attacker
     ) {
-      const isPiercingOrBlast =
-        opts.isExplosive ||
-        opts.isFire ||
-        attacker.type === 'soldier' ||
-        attacker.type === 'elf_archer' ||
-        attacker.type === 'roman_spearman' ||
-        attacker.type === 'terminator' ||
-        attacker.type === 'mage' ||
-        attacker.type === 'tank' ||
-        attacker.type === 'flamethrower';
-      let ruptureChance = isPiercingOrBlast ? 0.16 : dmg >= 14 ? 0.14 : 0.045;
-      if (target.hp < target.maxHp * 0.55) ruptureChance += 0.09;
-      if (Math.random() < ruptureChance) {
+      if (Math.random() < 0.05) {
         target.fuelExploded = true;
         target.hp = 0;
         this.detonateFuelTank(target, attacker, 3.6, 36);
