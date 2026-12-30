@@ -3,10 +3,10 @@ import { ARENA, TEAMS, UNIT_DEFS } from '../config/units.js';
 import { getTerrainHeight } from '../scene/diorama.js';
 import { createAntNestModel, createUnitModel } from '../scene/models.js';
 
-const MAX_ANTS_PER_TEAM = 48;
-const MAX_RATS_PER_TEAM = 46;
+const MAX_ANTS_PER_TEAM = 40;
+const MAX_RATS_PER_TEAM = 38;
 const MAX_TOTAL_UNITS = 260;
-const ANT_HILL_HP = 180;
+const ANT_HILL_HP = 145;
 const ANT_HILL_RADIUS = 1.6;
 const ANT_BURROW_DURATION = 2.0;
 
@@ -159,7 +159,7 @@ export class BattleEngine {
       // Cat cornered fury
       corneredFuryTimer: 0,
       // Rat rapid breeding & red-eye frenzy
-      reproduceTimer: def.reproduceInterval ? (4.5 + Math.random() * 4.0) : 99,
+      reproduceTimer: def.reproduceInterval ? (6.5 + Math.random() * 4.5) : 99,
       redEyesActive: false,
       // Roman shield wall
       shieldWallActive: false,
@@ -1315,9 +1315,9 @@ export class BattleEngine {
     this.effects.sound.playHatch();
 
     const currentAnts = this.units.filter((u) => u.alive && u.team === nest.team && u.type === 'ant').length;
-    const toHatch = Math.min(Math.floor(nest.biomass * 0.68), MAX_ANTS_PER_TEAM - currentAnts);
+    const toHatch = Math.min(Math.floor(nest.biomass * 0.58), MAX_ANTS_PER_TEAM - currentAnts);
     if (toHatch > 0) {
-      nest.biomass = Math.max(0, nest.biomass - toHatch / 0.68);
+      nest.biomass = Math.max(0, nest.biomass - toHatch / 0.58);
       for (let i = 0; i < toHatch; i++) {
         const ang = Math.random() * Math.PI * 2;
         const r = 1.45 + Math.random() * 0.65;
