@@ -585,8 +585,8 @@ export class BattleEngine {
           -2.4,
           false
         );
-        // 7.5 DPS lingering burn (~2.625 per 0.35s tick), bypasses shields & tank armor!
-        this.damageUnit(u, 2.65, null, 0, 0, 0, { isFire: true });
+        // ~4.5 DPS lingering burn (~1.6 per 0.35s tick), bypasses shields & tank armor!
+        this.damageUnit(u, 1.6, null, 0, 0, 0, { isFire: true });
         if (!u.alive) return;
       }
     } else if (u.model.parts.fireAura && u.model.parts.fireAura.visible) {
@@ -972,7 +972,7 @@ export class BattleEngine {
         this.damageUnit(e, u.def.damage * mult, u, ex / d, ez / d, u.def.knockback, { isFire: true });
         if (e.alive) {
           // Catch enemies on fire (including Tanks!) for lingering burn damage
-          e.burnTimer = 4.5;
+          e.burnTimer = 3.6;
           e.burnTeam = u.team;
         }
       }
@@ -1539,7 +1539,7 @@ export class BattleEngine {
 
     // WWII Flamethrower volatile fuel tank explodes on death!
     if (u.type === 'flamethrower') {
-      this.detonateSplash(u, u.x, u.z, 2.9, 26, false);
+      this.detonateSplash(u, u.x, u.z, 2.4, 18, false);
     }
 
     // Tank blows up in a massive ammo-rack explosion, damaging & launching nearby units!

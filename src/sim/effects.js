@@ -32,8 +32,22 @@ function basicMat(hex, opacity = 1, transparent = false) {
 export class SoundSynth {
   constructor() {
     this.ctx = null;
+    this.noiseBuffer = null;
     this.muted = false;
     this.lastPlayed = {};
+  }
+
+  getNoiseBuffer() {
+    if (!this.ctx) return null;
+    if (this.noiseBuffer) return this.noiseBuffer;
+    const len = Math.floor(this.ctx.sampleRate * 0.6);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    this.noiseBuffer = buf;
+    return buf;
   }
 
   unlock() {
@@ -89,18 +103,34 @@ export class SoundSynth {
   }
 
   playFlame() {
-    if (!this.canPlay('flame', 150)) return;
+    if (!this.canPlay('flame', 190)) return;
+    const buf = this.getNoiseBuffer();
+    if (!buf) return;
     const t = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
+
+    // Filtered noise whoosh for an authentic roaring pressurized flame jet
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+
+    const band = this.ctx.createBiquadFilter();
+    band.type = 'bandpass';
+    band.Q.setValueAtTime(1.3, t);
+    band.frequency.setValueAtTime(380 + Math.random() * 90, t);
+    band.frequency.linearRampToValueAtTime(680 + Math.random() * 140, t + 0.09);
+    band.frequency.exponentialRampToValueAtTime(280, t + 0.3);
+
+    const low = this.ctx.createBiquadFilter();
+    low.type = 'lowpass';
+    low.frequency.setValueAtTime(1250, t);
+
     const gain = this.ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(140 + Math.random() * 50, t);
-    osc.frequency.exponentialRampToValueAtTime(75, t + 0.14);
-    gain.gain.setValueAtTime(0.05, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
-    osc.connect(gain).connect(this.ctx.destination);
-    osc.start(t);
-    osc.stop(t + 0.16);
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(0.11, t + 0.045);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+
+    src.connect(band).connect(low).connect(gain).connect(this.ctx.destination);
+    src.start(t);
+    src.stop(t + 0.34);
   }
 
   playExplosion() {
