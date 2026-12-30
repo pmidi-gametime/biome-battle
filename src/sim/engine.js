@@ -1,0 +1,2036 @@
+import * as THREE from '../../vendor/three.module.min.js';
+import { ARENA, TEAMS, UNIT_DEFS } from '../config/units.js';
+import { getTerrainHeight } from '../scene/diorama.js';
+import { createAntNestModel, createUnitModel } from '../scene/models.js';
+
+const MAX_ANTS_PER_TEAM = 48;
+const MAX_RATS_PER_TEAM = 46;
+const MAX_TOTAL_UNITS = 260;
+const ANT_HILL_HP = 180;
+const ANT_HILL_RADIUS = 1.6;
+const ANT_BURROW_DURATION = 2.0;
+
+export class BattleEngine {
+  constructor(scene, effects, onFeedEvent) {
+    this.scene = scene;
+    this.effects = effects;
+    this.onFeedEvent = onFeedEvent || (() => {});
+
+    this.unitsGroup = new THREE.Group();
+    this.nestsGroup = new THREE.Group();
+    scene.add(this.unitsGroup, this.nestsGroup);
+
+    this.nextId = 1;
+    this.units = [];
+    this.corpses = [];
+    this.nests = [];
+
+    this.running = false;
+    this.finished = false;
+    this.winner = null;
+    this.elapsed = 0;
+
+    this.savedRoster = [];
+
+    this.stats = {
+      killsA: 0,
+      killsB: 0,
+      antsHatched: 0,
+      ratsBorn: 0,
+      zombiesTurned: 0,
+      rainbowSplashes: 0,
+      stompHits: 0,
+      unitsRouted: 0,
+      hillsDestroyed: 0,
+    };
+
+    this.lastFleeFeed = { A: -10, B: -10 };
+    this.lastRatFeed = { A: -10, B: -10 };
+    this.onlyHillNotified = { A: false, B: false };
+
+    this.hotspots = [];
+    this.lastDramaEvent = null;
+    this.cameraShake = 0;
+  }
+
+  resetStats() {
+    this.stats = {
+      killsA: 0,
+      killsB: 0,
+      antsHatched: 0,
+      ratsBorn: 0,
+      zombiesTurned: 0,
+      rainbowSplashes: 0,
+      stompHits: 0,
+      unitsRouted: 0,
+      hillsDestroyed: 0,
+    };
+    this.lastFleeFeed = { A: -10, B: -10 };
+    this.lastRatFeed = { A: -10, B: -10 };
+    this.onlyHillNotified = { A: false, B: false };
+    this.elapsed = 0;
+    this.finished = false;
+    this.winner = null;
+    this.hotspots = [];
+    this.lastDramaEvent = null;
+    this.cameraShake = 0;
+  }
+
+  clearAll() {
+    for (const u of this.units) this.unitsGroup.remove(u.model.root);
+    for (const c of this.corpses) this.unitsGroup.remove(c.mesh);
+    for (const n of this.nests) this.nestsGroup.remove(n.model.root);
+    this.units = [];
+    this.corpses = [];
+    this.nests = [];
+    this.effects.clear();
+    this.running = false;
+    this.resetStats();
+  }
+
+  clearTeam(teamId) {
+    for (let i = this.units.length - 1; i >= 0; i--) {
+      if (this.units[i].team === teamId) {
+        this.unitsGroup.remove(this.units[i].model.root);
+        this.units.splice(i, 1);
+      }
+    }
+  }
+
+  spawnUnit(type, teamId, x, z, opts = {}) {
+    if (this.units.length >= MAX_TOTAL_UNITS && !opts.force) return null;
+    const def = UNIT_DEFS[type];
+    if (!def) return null;
+
+    const cx = THREE.MathUtils.clamp(x, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
+    const cz = THREE.MathUtils.clamp(z, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
+    const cy = getTerrainHeight(cx, cz);
+
+    const model = createUnitModel(type, teamId);
+    const facing = teamId === 'A' ? Math.PI / 2 : -Math.PI / 2;
+    model.root.position.set(cx, cy, cz);
+    model.root.rotation.y = facing;
+
+    const popScale = opts.instant ? 1 : 0.01;
+    model.root.scale.setScalar(popScale);
+    this.unitsGroup.add(model.root);
+
+    const unit = {
+      id: this.nextId++,
+      type,
+      team: teamId,
+      def,
+      x: cx,
+      z: cz,
+      vx: 0,
+      vz: 0,
+      facing,
+      turretAngle: facing,
+      hp: def.hp,
+      maxHp: def.hp,
+      alive: true,
+      model,
+      popProgress: opts.instant ? 1 : 0,
+      walkPhase: Math.random() * Math.PI * 2,
+      attackTimer: Math.random() * 0.35,
+      attackAnim: 0,
+      throwAnim: 0,
+      hitFlash: 0,
+      // Soldier burst
+      burstLeft: 0,
+      burstTimer: 0,
+      burstTargetId: null,
+      burstTargetIsNest: false,
+      // Unicorn charge
+      chargeMomentum: 0,
+      // Zombie infection
+      infectedByTeam: null,
+      infectedTimer: 0,
+      infectBubbleTimer: 0,
+      // Flamethrower burn DoT
+      burnTimer: 0,
+      burnTeam: null,
+      burnTickTimer: 0,
+      // Ant burrowing & foraging
+      burrowState: 'emerged',
+      homeNestId: null,
+      carryingCorpseId: null,
+      targetCorpseId: null,
+      // Cat cornered fury
+      corneredFuryTimer: 0,
+      // Rat rapid breeding & red-eye frenzy
+      reproduceTimer: def.reproduceInterval ? (4.5 + Math.random() * 4.0) : 99,
+      redEyesActive: false,
+      // Roman shield wall
+      shieldWallActive: false,
+      // Morale / Fleeing
+      fleeTimer: 0,
+      rallyGrace: 0,
+      moraleCheckTimer: 0.3 + Math.random() * 0.4,
+      // T-Rex / Ape alternating attacks
+      attackCount: 0,
+      stepTimer: Math.random() * 0.4,
+      targetId: null,
+    };
+
+    this.units.push(unit);
+    return unit;
+  }
+
+  removeUnitById(id) {
+    const idx = this.units.findIndex((u) => u.id === id);
+    if (idx === -1) return false;
+    this.unitsGroup.remove(this.units[idx].model.root);
+    this.units.splice(idx, 1);
+    return true;
+  }
+
+  eraseNear(teamId, x, z, radius) {
+    let removed = 0;
+    for (let i = this.units.length - 1; i >= 0; i--) {
+      const u = this.units[i];
+      if (teamId !== null && u.team !== teamId) continue;
+      const dx = u.x - x;
+      const dz = u.z - z;
+      if (dx * dx + dz * dz <= radius * radius) {
+        this.unitsGroup.remove(u.model.root);
+        this.units.splice(i, 1);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  snapshotRoster() {
+    this.savedRoster = this.units.map((u) => ({
+      type: u.type,
+      team: u.team,
+      x: u.x,
+      z: u.z,
+    }));
+  }
+
+  restoreSavedRoster() {
+    this.clearAll();
+    for (const item of this.savedRoster) {
+      this.spawnUnit(item.type, item.team, item.x, item.z, { instant: true });
+    }
+  }
+
+  getTeamCounts() {
+    let countA = 0, countB = 0, powerA = 0, powerB = 0;
+    for (const u of this.units) {
+      if (!u.alive) continue;
+      if (u.team === 'A') {
+        countA++;
+        powerA += u.def.power;
+      } else {
+        countB++;
+        powerB += u.def.power;
+      }
+    }
+    return { countA, countB, powerA, powerB };
+  }
+
+  startBattle() {
+    this.snapshotRoster();
+    this.resetStats();
+    this.running = true;
+
+    for (const teamId of ['A', 'B']) {
+      const ants = this.units.filter((u) => u.team === teamId && u.type === 'ant');
+      if (ants.length === 0) continue;
+      this.startAntBurrowingForTeam(teamId, ants);
+    }
+
+    this.onFeedEvent('⚔️ Battle begins across the Open Plains!', 'neutral');
+  }
+
+  startAntBurrowingForTeam(teamId, ants) {
+    const clusters = [];
+    if (ants.length >= 24) {
+      const top = ants.filter((a) => a.z < 0);
+      const bot = ants.filter((a) => a.z >= 0);
+      if (top.length >= 6 && bot.length >= 6) clusters.push(top, bot);
+      else clusters.push(ants);
+    } else {
+      clusters.push(ants);
+    }
+
+    for (const group of clusters) {
+      let sx = 0, sz = 0;
+      for (const a of group) {
+        sx += a.x;
+        sz += a.z;
+      }
+      const nx = THREE.MathUtils.clamp(sx / group.length, -ARENA.HALF_W + 3.2, ARENA.HALF_W - 3.2);
+      const nz = THREE.MathUtils.clamp(sz / group.length, -ARENA.HALF_D + 3.2, ARENA.HALF_D - 3.2);
+      const ny = getTerrainHeight(nx, nz);
+
+      const model = createAntNestModel(teamId);
+      model.root.position.set(nx, ny, nz);
+      model.root.scale.setScalar(0.08);
+      this.nestsGroup.add(model.root);
+
+      const nest = {
+        id: this.nextId++,
+        team: teamId,
+        x: nx,
+        z: nz,
+        radius: ANT_HILL_RADIUS,
+        hp: ANT_HILL_HP,
+        maxHp: ANT_HILL_HP,
+        alive: true,
+        state: 'building',
+        buildTimer: 0,
+        dirtTimer: 0,
+        biomass: 0,
+        pulse: 0.4,
+        hitFlash: 0,
+        emergencySpawns: 2,
+        model,
+      };
+      this.nests.push(nest);
+
+      for (const ant of group) {
+        ant.burrowState = 'to_nest';
+        ant.homeNestId = nest.id;
+      }
+
+      this.effects.spawnDirtPuff(nx, nz, TEAMS[teamId].colorInt, 10);
+    }
+
+    this.onFeedEvent(
+      `🐜 ${TEAMS[teamId].label} Ants are burrowing ${clusters.length > 1 ? '2 Ant Hills' : 'an Ant Hill'}!`,
+      teamId
+    );
+  }
+
+  recordDrama(x, z, label, priority = 1, unitId = null) {
+    const now = this.elapsed;
+    if (!this.lastDramaEvent || priority >= this.lastDramaEvent.priority || now - this.lastDramaEvent.time > 2.2) {
+      this.lastDramaEvent = { x, z, label, priority, unitId, time: now };
+    }
+  }
+
+  update(dt) {
+    for (const u of this.units) {
+      if (u.burrowState === 'digging') continue;
+      if (u.popProgress < 1) {
+        u.popProgress = Math.min(1, u.popProgress + dt * 5.2);
+        const t = u.popProgress;
+        const s = t < 0.7 ? (t / 0.7) * 1.14 : 1.14 - ((t - 0.7) / 0.3) * 0.14;
+        u.model.root.scale.setScalar(Math.max(0.01, s));
+      }
+    }
+
+    this.effects.update(dt);
+    this.cameraShake = Math.max(0, this.cameraShake - dt * 2.8);
+
+    if (!this.running) return;
+
+    this.elapsed += dt;
+
+    this.updateNests(dt);
+    this.updateCorpses(dt);
+
+    const teamA = [];
+    const teamB = [];
+    const surfaceA = [];
+    const surfaceB = [];
+    const ratCounts = { A: 0, B: 0 };
+
+    for (const u of this.units) {
+      if (!u.alive) continue;
+      if (u.type === 'rat') ratCounts[u.team]++;
+      if (u.team === 'A') {
+        teamA.push(u);
+        if (u.burrowState !== 'digging') surfaceA.push(u);
+      } else {
+        teamB.push(u);
+        if (u.burrowState !== 'digging') surfaceB.push(u);
+      }
+    }
+
+    const nestsA = this.nests.filter((n) => n.alive && n.team === 'A');
+    const nestsB = this.nests.filter((n) => n.alive && n.team === 'B');
+
+    if (teamA.length === 0 && nestsA.length > 0 && !this.onlyHillNotified.A) {
+      this.onlyHillNotified.A = true;
+      this.onFeedEvent('🏰 Only Blue Ant Hill remains — destroy it to win!', 'B');
+    }
+    if (teamB.length === 0 && nestsB.length > 0 && !this.onlyHillNotified.B) {
+      this.onlyHillNotified.B = true;
+      this.onFeedEvent('🏰 Only Red Ant Hill remains — destroy it to win!', 'A');
+    }
+
+    const resurrectingA = this.corpses.some((c) => c.resurrectingForTeam === 'A');
+    const resurrectingB = this.corpses.some((c) => c.resurrectingForTeam === 'B');
+    const aliveA = teamA.length > 0 || nestsA.length > 0 || resurrectingA;
+    const aliveB = teamB.length > 0 || nestsB.length > 0 || resurrectingB;
+
+    if (!this.finished && (!aliveA || !aliveB)) {
+      this.finished = true;
+      this.winner = aliveA ? 'A' : aliveB ? 'B' : 'DRAW';
+      if (this.winner === 'DRAW') {
+        this.onFeedEvent('🤝 Mutual wipeout! The plains fall silent.', 'neutral');
+      } else {
+        this.onFeedEvent(`🏆 ${TEAMS[this.winner].label} claims the Plains!`, this.winner);
+      }
+    }
+
+    const foragingCounts = { A: 0, B: 0 };
+    const antTotals = { A: 0, B: 0 };
+    for (const u of this.units) {
+      if (!u.alive || u.type !== 'ant' || u.burrowState !== 'emerged') continue;
+      antTotals[u.team]++;
+      if (u.carryingCorpseId || u.targetCorpseId) foragingCounts[u.team]++;
+    }
+
+    this.hotspots = [];
+    for (const u of this.units) {
+      if (!u.alive) continue;
+      const allies = u.team === 'A' ? surfaceA : surfaceB;
+      const enemyUnits = u.team === 'A' ? surfaceB : surfaceA;
+      const enemyNests = u.team === 'A' ? nestsB : nestsA;
+      this.updateUnit(u, allies, enemyUnits, enemyNests, dt, foragingCounts, antTotals, ratCounts);
+    }
+
+    this.applySeparation(dt);
+
+    for (const u of this.units) {
+      if (!u.alive || u.burrowState === 'digging') continue;
+      u.x = THREE.MathUtils.clamp(u.x + u.vx * dt, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
+      u.z = THREE.MathUtils.clamp(u.z + u.vz * dt, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
+      const damp = Math.exp(-7.5 * dt);
+      u.vx *= damp;
+      u.vz *= damp;
+
+      this.animateUnitModel(u, dt);
+    }
+  }
+
+  updateNests(dt) {
+    for (const n of this.nests) {
+      if (!n.alive) continue;
+
+      if (n.state === 'building') {
+        n.buildTimer += dt;
+        n.dirtTimer -= dt;
+        const progress = Math.min(1, n.buildTimer / ANT_BURROW_DURATION);
+        const s = 0.08 + progress * 0.92;
+        n.model.root.scale.set(s, s * (0.85 + Math.sin(progress * Math.PI) * 0.2), s);
+
+        if (n.dirtTimer <= 0) {
+          n.dirtTimer = 0.24;
+          this.effects.spawnDirtPuff(n.x, n.z, TEAMS[n.team].colorInt, 5);
+        }
+
+        if (progress >= 1) {
+          n.state = 'active';
+          n.model.root.scale.set(1, 1, 1);
+          n.pulse = 1.0;
+          this.effects.spawnDirtPuff(n.x, n.z, TEAMS[n.team].colorInt, 14);
+          this.effects.spawnRingPulse(n.x, n.z, TEAMS[n.team].colorInt, 2.8);
+          this.effects.sound.playHatch();
+
+          let emergedCount = 0;
+          for (const u of this.units) {
+            if (!u.alive || u.type !== 'ant' || u.homeNestId !== n.id) continue;
+            if (u.burrowState !== 'emerged') {
+              const ang = Math.random() * Math.PI * 2;
+              const r = 1.35 + Math.random() * 0.9;
+              u.x = THREE.MathUtils.clamp(n.x + Math.cos(ang) * r, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
+              u.z = THREE.MathUtils.clamp(n.z + Math.sin(ang) * r, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
+              u.burrowState = 'emerged';
+              u.model.root.visible = true;
+              u.popProgress = 0.05;
+              emergedCount++;
+            }
+          }
+
+          if (emergedCount > 0) {
+            this.onFeedEvent(
+              `🐜 ${TEAMS[n.team].label} Ant Hill completed — ${emergedCount} Ants emerge to attack!`,
+              n.team
+            );
+            this.recordDrama(n.x, n.z, `${TEAMS[n.team].label} Ants Emerge!`, 2.3);
+          }
+        }
+        continue;
+      }
+
+      if (n.pulse > 0) {
+        n.pulse = Math.max(0, n.pulse - dt * 2.6);
+        const s = 1 + Math.sin(n.pulse * Math.PI) * 0.2;
+        n.model.mound.scale.set(1.55 * s, 0.92 * (1 + Math.sin(n.pulse * Math.PI) * 0.28), 1.55 * s);
+      } else if (n.hitFlash > 0) {
+        n.hitFlash = Math.max(0, n.hitFlash - dt * 5.0);
+        const sq = 1 + n.hitFlash * 0.1;
+        n.model.mound.scale.set(1.55 * sq, 0.92 / sq, 1.55 * sq);
+      } else {
+        n.model.mound.scale.set(1.55, 0.92, 1.55);
+      }
+
+      if (n.hp < n.maxHp) {
+        n.model.hpBarGroup.visible = true;
+        const pct = Math.max(0.02, n.hp / n.maxHp);
+        n.model.hpBarFill.scale.x = 1.98 * pct;
+        n.model.hpBarFill.position.x = -(1 - pct) * 0.99;
+      }
+    }
+  }
+
+  damageNest(nest, amount, attacker) {
+    if (!nest.alive) return;
+    nest.hp -= amount;
+    nest.hitFlash = 1.0;
+
+    if (Math.random() < 0.65) {
+      this.effects.spawnDirtPuff(nest.x, nest.z, 0x7c5030, 4);
+    }
+
+    if (nest.state === 'active' && nest.emergencySpawns > 0) {
+      const hpRatio = nest.hp / nest.maxHp;
+      if ((nest.emergencySpawns === 2 && hpRatio <= 0.65) || (nest.emergencySpawns === 1 && hpRatio <= 0.3)) {
+        nest.emergencySpawns--;
+        const currentAnts = this.units.filter((u) => u.alive && u.team === nest.team && u.type === 'ant').length;
+        if (currentAnts < MAX_ANTS_PER_TEAM) {
+          const ang = Math.random() * Math.PI * 2;
+          this.spawnUnit('ant', nest.team, nest.x + Math.cos(ang) * 1.6, nest.z + Math.sin(ang) * 1.6);
+          this.effects.spawnDirtPuff(nest.x, nest.z, TEAMS[nest.team].colorInt, 8);
+        }
+      }
+    }
+
+    if (nest.hp <= 0) {
+      nest.alive = false;
+      this.stats.hillsDestroyed++;
+      this.nestsGroup.remove(nest.model.root);
+      this.effects.spawnDirtPuff(nest.x, nest.z, TEAMS[nest.team].colorInt, 22);
+      this.effects.spawnStompWave(nest.x, nest.z, 3.6);
+      this.cameraShake = Math.min(1, this.cameraShake + 0.5);
+
+      for (const u of this.units) {
+        if (u.alive && u.homeNestId === nest.id && u.burrowState !== 'emerged') {
+          u.burrowState = 'emerged';
+          u.model.root.visible = true;
+          u.popProgress = 0.2;
+          u.x = nest.x + (Math.random() - 0.5) * 2.2;
+          u.z = nest.z + (Math.random() - 0.5) * 2.2;
+        }
+      }
+
+      const attackerTeam = attacker ? TEAMS[attacker.team].label : 'Enemy';
+      this.onFeedEvent(`💥 ${attackerTeam} destroyed a ${TEAMS[nest.team].label} Ant Hill!`, attacker ? attacker.team : 'neutral');
+      this.recordDrama(nest.x, nest.z, `${TEAMS[nest.team].label} Ant Hill Destroyed!`, 3.5);
+    }
+  }
+
+  updateUnit(u, allies, enemyUnits, enemyNests, dt, foragingCounts, antTotals, ratCounts) {
+    u.attackTimer = Math.max(0, u.attackTimer - dt);
+    u.attackAnim = Math.max(0, u.attackAnim - dt * 3.4);
+    u.throwAnim = Math.max(0, u.throwAnim - dt * 2.8);
+    u.hitFlash = Math.max(0, u.hitFlash - dt * 5.0);
+    u.rallyGrace = Math.max(0, u.rallyGrace - dt);
+    u.corneredFuryTimer = Math.max(0, u.corneredFuryTimer - dt);
+
+    // --- ANT INITIAL BURROWING PHASE ---
+    if (u.type === 'ant' && u.burrowState !== 'emerged') {
+      const nest = this.nests.find((n) => n.id === u.homeNestId && n.alive);
+      if (!nest || nest.state === 'active') {
+        u.burrowState = 'emerged';
+        u.model.root.visible = true;
+      } else if (u.burrowState === 'to_nest') {
+        const dx = nest.x - u.x;
+        const dz = nest.z - u.z;
+        const dist = Math.hypot(dx, dz) || 0.001;
+        if (dist < 1.15) {
+          u.burrowState = 'digging';
+          u.model.root.visible = false;
+          this.effects.spawnDirtPuff(nest.x, nest.z, 0x9b6b43, 3);
+        } else {
+          const nx = dx / dist;
+          const nz = dz / dist;
+          u.x += nx * u.def.speed * 1.15 * dt;
+          u.z += nz * u.def.speed * 1.15 * dt;
+          u.facing = lerpAngle(u.facing, Math.atan2(nx, nz), Math.min(1, dt * 12));
+          u.walkPhase += dt * 16;
+        }
+        return;
+      } else {
+        return;
+      }
+    }
+
+    // --- BURNING DoT (from WWII Flamethrower! Visible dancing flames + lingering damage) ---
+    if (u.burnTimer > 0) {
+      u.burnTimer -= dt;
+      u.burnTickTimer -= dt;
+      if (u.model.parts.fireAura) {
+        u.model.parts.fireAura.visible = true;
+      }
+      if (u.burnTickTimer <= 0) {
+        u.burnTickTimer = 0.35;
+        this.effects.spawnParticle(
+          u.x + (Math.random() - 0.5) * u.def.radius * 1.2,
+          getTerrainHeight(u.x, u.z) + u.def.height * 0.72,
+          u.z + (Math.random() - 0.5) * u.def.radius * 1.2,
+          (Math.random() - 0.5) * 0.8,
+          2.2,
+          (Math.random() - 0.5) * 0.8,
+          Math.random() > 0.35 ? 0xff9224 : 0x4d4947,
+          0.13,
+          0.48,
+          -2.4,
+          false
+        );
+        // 7.5 DPS lingering burn (~2.625 per 0.35s tick), bypasses shields & tank armor!
+        this.damageUnit(u, 2.65, null, 0, 0, 0, { isFire: true });
+        if (!u.alive) return;
+      }
+    } else if (u.model.parts.fireAura && u.model.parts.fireAura.visible) {
+      u.model.parts.fireAura.visible = false;
+    }
+
+    // --- ZOMBIE INFECTION AURA ---
+    if (u.infectedByTeam) {
+      u.infectedTimer -= dt;
+      u.infectBubbleTimer -= dt;
+      if (u.model.parts.infectRing) {
+        u.model.parts.infectRing.visible = true;
+        u.model.parts.infectRing.rotation.z += dt * 2.5;
+      }
+      if (u.infectBubbleTimer <= 0) {
+        u.infectBubbleTimer = 0.45 + Math.random() * 0.35;
+        this.effects.spawnParticle(
+          u.x + (Math.random() - 0.5) * u.def.radius,
+          getTerrainHeight(u.x, u.z) + u.def.height * 0.55,
+          u.z + (Math.random() - 0.5) * u.def.radius,
+          0,
+          1.4,
+          0,
+          0x9dff4a,
+          0.08,
+          0.55,
+          -1.5,
+          false
+        );
+      }
+      if (u.infectedTimer <= 0) {
+        u.infectedByTeam = null;
+        if (u.model.parts.infectRing) u.model.parts.infectRing.visible = false;
+      }
+    }
+
+    // --- ROMAN LEGION SHIELD WALL CHECK ---
+    if (u.type === 'roman') {
+      let nearbyRomans = 0;
+      for (const a of allies) {
+        if (a.id !== u.id && a.type === 'roman' && Math.hypot(a.x - u.x, a.z - u.z) <= 3.3) {
+          nearbyRomans++;
+          if (nearbyRomans >= 1) break;
+        }
+      }
+      u.shieldWallActive = nearbyRomans >= 1;
+    }
+
+    // --- RAT RAPID REPRODUCTION ---
+    if (u.type === 'rat' && enemyUnits.length > 0 && u.fleeTimer <= 0) {
+      u.reproduceTimer -= dt;
+      if (u.reproduceTimer <= 0) {
+        u.reproduceTimer = u.def.reproduceInterval * (0.85 + Math.random() * 0.35);
+        if (ratCounts[u.team] < MAX_RATS_PER_TEAM && this.units.length < MAX_TOTAL_UNITS) {
+          const ang = Math.random() * Math.PI * 2;
+          const child = this.spawnUnit('rat', u.team, u.x + Math.cos(ang) * 0.75, u.z + Math.sin(ang) * 0.75);
+          if (child) {
+            ratCounts[u.team]++;
+            this.stats.ratsBorn++;
+            this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.35, u.z, 0xff9ec7, 5);
+            this.effects.sound.playHatch();
+            if (this.elapsed - this.lastRatFeed[u.team] > 6.5) {
+              this.lastRatFeed[u.team] = this.elapsed;
+              this.onFeedEvent(`🐀 ${TEAMS[u.team].label} Rats are multiplying rapidly!`, u.team);
+            }
+          }
+        }
+      }
+    }
+
+    // --- MORALE CHECK & FLEEING (Cornered Fury Cats refuse to flee!) ---
+    if (u.def.canFlee && enemyUnits.length > 0 && u.corneredFuryTimer <= 0) {
+      if (u.fleeTimer > 0) {
+        u.fleeTimer -= dt;
+        if (u.fleeTimer <= 0) {
+          u.fleeTimer = 0;
+          u.rallyGrace = 3.2;
+          if (u.model.parts.panicBadge) u.model.parts.panicBadge.visible = false;
+        } else {
+          this.updateFleeMovement(u, enemyUnits, dt);
+          return;
+        }
+      } else if (u.rallyGrace <= 0) {
+        u.moraleCheckTimer -= dt;
+        if (u.moraleCheckTimer <= 0) {
+          u.moraleCheckTimer = 0.36 + Math.random() * 0.2;
+          this.evaluateMorale(u, allies, enemyUnits);
+          if (u.fleeTimer > 0) {
+            this.updateFleeMovement(u, enemyUnits, dt);
+            return;
+          }
+        }
+      }
+    } else if (u.fleeTimer > 0) {
+      u.fleeTimer = 0;
+      if (u.model.parts.panicBadge) u.model.parts.panicBadge.visible = false;
+    }
+
+    // Handle Modern Soldier active 3-round AR-15 burst
+    if (u.type === 'soldier' && u.burstLeft > 0) {
+      u.burstTimer -= dt;
+      if (u.burstTimer <= 0) {
+        const tgt = u.burstTargetIsNest
+          ? this.nests.find((n) => n.id === u.burstTargetId && n.alive)
+          : this.units.find((e) => e.id === u.burstTargetId && e.alive && e.burrowState !== 'digging');
+        if (tgt) {
+          this.fireSoldierBullet(u, tgt, u.burstTargetIsNest);
+        }
+        u.burstLeft--;
+        u.burstTimer = u.def.burstInterval;
+      }
+    }
+
+    // Ant Colony Foraging Behavior
+    if (u.type === 'ant') {
+      const handled = this.updateAntForaging(u, dt, foragingCounts, antTotals);
+      if (handled) return;
+    }
+
+    if (enemyUnits.length === 0 && enemyNests.length === 0) {
+      u.walkPhase += dt * 6;
+      if (u.type === 'rat') u.redEyesActive = false;
+      return;
+    }
+
+    // --- CAT SKITTISH & CORNERED FURY BEHAVIOR ---
+    if (u.type === 'cat' && enemyUnits.length > 0) {
+      let closeEnemies = 0;
+      let bigThreat = null;
+      let bigThreatDist = Infinity;
+      let closestEnemy = null;
+      let closestDist = Infinity;
+
+      for (const e of enemyUnits) {
+        const d = Math.hypot(e.x - u.x, e.z - u.z);
+        if (d < 3.4) closeEnemies++;
+        if (d < closestDist) {
+          closestDist = d;
+          closestEnemy = e;
+        }
+        if (e.def.power >= 6 && d < 6.2 && d < bigThreatDist) {
+          bigThreatDist = d;
+          bigThreat = e;
+        }
+      }
+
+      const nearEdge = Math.abs(u.x) > ARENA.HALF_W - 4.5 || Math.abs(u.z) > ARENA.HALF_D - 4.0;
+      if (closestDist < 2.5 && (nearEdge || u.hp < u.maxHp * 0.72 || closeEnemies >= 2)) {
+        if (u.corneredFuryTimer <= 0) {
+          u.corneredFuryTimer = 3.2;
+          this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.6, u.z, 0xffd24c, 6);
+        }
+      } else if (u.corneredFuryTimer <= 0 && bigThreat && bigThreatDist < 5.8 && bigThreatDist > 2.2) {
+        // Skittish & distant! Dart sideways & backward away from intimidating giants/threats
+        const dx = u.x - bigThreat.x;
+        const dz = u.z - bigThreat.z;
+        const d = Math.hypot(dx, dz) || 1;
+        const nx = dx / d;
+        const nz = dz / d;
+        // Strafe slightly so cats circle cautiously rather than running straight into a wall
+        const strafe = (u.id % 2 === 0 ? 1 : -1) * 0.42;
+        const mx = nx - nz * strafe;
+        const mz = nz + nx * strafe;
+        const ml = Math.hypot(mx, mz) || 1;
+        u.x += (mx / ml) * u.def.speed * 0.92 * dt;
+        u.z += (mz / ml) * u.def.speed * 0.92 * dt;
+        u.facing = lerpAngle(u.facing, Math.atan2(mx / ml, mz / ml), Math.min(1, dt * 12));
+        u.walkPhase += dt * 15;
+        return;
+      }
+    }
+
+    // Target acquisition (living enemy units + enemy Ant Hills!)
+    let target = null;
+    let targetIsNest = false;
+    let bestScore = Infinity;
+
+    for (const e of enemyUnits) {
+      const dist = Math.hypot(e.x - u.x, e.z - u.z);
+      let score = dist;
+      // Cats love hunting Rats & Ants!
+      if (u.type === 'cat' && (e.type === 'rat' || e.type === 'ant')) score *= 0.6;
+      if (e.id === u.targetId) score *= 0.85;
+      if (score < bestScore) {
+        bestScore = score;
+        target = e;
+        targetIsNest = false;
+      }
+    }
+
+    for (const n of enemyNests) {
+      const dist = Math.hypot(n.x - u.x, n.z - u.z);
+      const score = enemyUnits.length > 0 ? dist * 1.25 + 1.5 : dist;
+      if (score < bestScore) {
+        bestScore = score;
+        target = n;
+        targetIsNest = true;
+      }
+    }
+
+    if (!target) return;
+    u.targetId = target.id;
+
+    const dx = target.x - u.x;
+    const dz = target.z - u.z;
+    const dist = Math.hypot(dx, dz) || 0.001;
+    const nx = dx / dist;
+    const nz = dz / dist;
+
+    const desiredAngle = Math.atan2(nx, nz);
+    const turnRate = u.type === 'tank' ? 3.2 : 10.0;
+    u.facing = lerpAngle(u.facing, desiredAngle, Math.min(1, dt * turnRate));
+    if (u.type === 'tank') {
+      u.turretAngle = lerpAngle(u.turretAngle, desiredAngle, Math.min(1, dt * 6.5));
+    }
+
+    // Rats ignite vivid RED eyes whenever closing in or attacking!
+    if (u.type === 'rat') {
+      u.redEyesActive = dist < 3.0 || u.attackAnim > 0.05;
+    }
+
+    const targetRadius = targetIsNest ? target.radius : target.def.radius;
+    const effectiveRange = u.def.attackRange + targetRadius * 0.85;
+
+    // --- RANGED: MODERN SOLDIER ---
+    if (u.type === 'soldier') {
+      if (!targetIsNest && dist < u.def.kiteRange) {
+        u.x -= nx * u.def.speed * 0.78 * dt;
+        u.z -= nz * u.def.speed * 0.78 * dt;
+        u.walkPhase += dt * 9;
+      } else if (dist > effectiveRange * 0.92) {
+        u.x += nx * u.def.speed * dt;
+        u.z += nz * u.def.speed * dt;
+        u.walkPhase += dt * 10;
+      }
+      if (dist <= effectiveRange && u.attackTimer <= 0) {
+        u.burstLeft = u.def.burstCount;
+        u.burstTimer = 0;
+        u.burstTargetId = target.id;
+        u.burstTargetIsNest = targetIsNest;
+        u.attackTimer = u.def.attackCooldown;
+        this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 1.1 });
+      }
+      return;
+    }
+
+    // --- RANGED AoE: WWII FLAMETHROWER ---
+    if (u.type === 'flamethrower') {
+      if (!targetIsNest && dist < u.def.kiteRange) {
+        u.x -= nx * u.def.speed * 0.65 * dt;
+        u.z -= nz * u.def.speed * 0.65 * dt;
+        u.walkPhase += dt * 8;
+      } else if (dist > effectiveRange * 0.86) {
+        u.x += nx * u.def.speed * dt;
+        u.z += nz * u.def.speed * dt;
+        u.walkPhase += dt * 9.5;
+      }
+      if (dist <= effectiveRange && u.attackTimer <= 0) {
+        this.fireFlamethrowerCone(u, nx, nz, enemyUnits, enemyNests);
+        this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 1.8 });
+      }
+      return;
+    }
+
+    // --- RANGED ARMORED: TANK ---
+    if (u.type === 'tank') {
+      if (!targetIsNest && dist < u.def.minRange) {
+        u.x -= nx * u.def.speed * 0.55 * dt;
+        u.z -= nz * u.def.speed * 0.55 * dt;
+        u.walkPhase += dt * 5;
+      } else if (dist > effectiveRange * 0.88) {
+        u.x += nx * u.def.speed * dt;
+        u.z += nz * u.def.speed * dt;
+        u.walkPhase += dt * 6;
+      }
+      if (dist <= effectiveRange && u.attackTimer <= 0) {
+        this.fireTankShell(u, target.x, target.z);
+        this.hotspots.push({ x: target.x, z: target.z, weight: 2.8 });
+      }
+      return;
+    }
+
+    // --- HYBRID GIANT: CYCLOPS (Boulder Toss at Range + Devastating Club Cleave up Close, zero dead-zone!) ---
+    if (u.type === 'cyclops') {
+      const meleeDist = u.def.meleeRange + targetRadius * 0.9;
+      if (dist <= meleeDist) {
+        // Never wait idle when enemies close in during a long boulder cooldown!
+        if (u.attackTimer > 0.4 && u.throwAnim <= 0.1) {
+          u.attackTimer = Math.min(u.attackTimer, 0.35);
+        }
+        this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 3.4 });
+        if (u.attackTimer <= 0) {
+          this.performCyclopsClubCleave(u, target, targetIsNest, enemyUnits, enemyNests, nx, nz);
+        }
+        return;
+      }
+
+      // Advance steadily when outside melee range
+      if (dist > effectiveRange * 0.85 || u.attackTimer > 0.35) {
+        u.x += nx * u.def.speed * dt;
+        u.z += nz * u.def.speed * dt;
+        u.walkPhase += dt * (u.def.speed * 2.1);
+      }
+
+      if (dist <= effectiveRange && u.attackTimer <= 0) {
+        // Slight velocity lead prediction so boulders crush advancing squads!
+        const leadX = targetIsNest ? target.x : target.x + (target.vx || 0) * 0.35;
+        const leadZ = targetIsNest ? target.z : target.z + (target.vz || 0) * 0.35;
+        this.throwCyclopsBoulder(u, leadX, leadZ);
+        this.hotspots.push({ x: leadX, z: leadZ, weight: 2.8 });
+      }
+      return;
+    }
+
+    // --- MELEE UNITS (Ant, Cat, Rat, Ape, Roman, Unicorn, Zombie, T-Rex) ---
+    if (dist > effectiveRange) {
+      let moveSpeed = u.def.speed;
+      if (u.type === 'unicorn') {
+        u.chargeMomentum = Math.min(1, u.chargeMomentum + dt * 0.75);
+        moveSpeed *= 1 + u.chargeMomentum * 0.34;
+        if (u.chargeMomentum > 0.65 && Math.random() < dt * 7) {
+          this.effects.spawnParticle(
+            u.x - nx * 0.5,
+            getTerrainHeight(u.x, u.z) + 0.18,
+            u.z - nz * 0.5,
+            -nx * 1.2,
+            0.9,
+            -nz * 1.2,
+            0xfff5c0,
+            0.09,
+            0.35,
+            4,
+            false
+          );
+        }
+      } else if (u.type === 'cat' && u.corneredFuryTimer > 0) {
+        moveSpeed *= 1.25;
+      }
+      u.x += nx * moveSpeed * dt;
+      u.z += nz * moveSpeed * dt;
+      u.walkPhase += dt * (moveSpeed * 2.2);
+
+      if (u.type === 'trex') {
+        u.stepTimer -= dt;
+        if (u.stepTimer <= 0) {
+          u.stepTimer = 0.52;
+          this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.12, u.z, 0xd9c293, 3);
+        }
+      }
+    } else {
+      this.hotspots.push({
+        x: (u.x + target.x) * 0.5,
+        z: (u.z + target.z) * 0.5,
+        weight: u.type === 'trex' ? 3.5 : u.type === 'ape' ? 2.5 : u.type === 'unicorn' ? 2.2 : 1.0,
+      });
+
+      if (u.attackTimer <= 0) {
+        this.performMeleeAttack(u, target, targetIsNest, allies, enemyUnits, enemyNests, nx, nz);
+      }
+    }
+  }
+
+  fireFlamethrowerCone(u, nx, nz, enemyUnits, enemyNests) {
+    u.attackTimer = u.def.attackCooldown;
+    u.attackAnim = 1.0;
+
+    const sx = u.x + nx * 0.72;
+    const sz = u.z + nz * 0.72;
+    const sy = getTerrainHeight(u.x, u.z) + 0.9;
+    this.effects.spawnFlameJet(sx, sy, sz, nx, nz);
+
+    const coneRange = u.def.attackRange + 0.5;
+    const minCos = Math.cos(0.48); // ~55° full cone
+
+    for (const e of enemyUnits) {
+      const ex = e.x - u.x;
+      const ez = e.z - u.z;
+      const d = Math.hypot(ex, ez) || 0.01;
+      if (d > coneRange + e.def.radius) continue;
+      const dot = (ex / d) * nx + (ez / d) * nz;
+      if (dot >= minCos || d < 1.6) {
+        const mult = u.def.multipliers[e.type] || 1;
+        this.damageUnit(e, u.def.damage * mult, u, ex / d, ez / d, u.def.knockback, { isFire: true });
+        if (e.alive) {
+          // Catch enemies on fire (including Tanks!) for lingering burn damage
+          e.burnTimer = 4.5;
+          e.burnTeam = u.team;
+        }
+      }
+    }
+
+    for (const n of enemyNests) {
+      const ex = n.x - u.x;
+      const ez = n.z - u.z;
+      const d = Math.hypot(ex, ez) || 0.01;
+      if (d <= coneRange + n.radius) {
+        const dot = (ex / d) * nx + (ez / d) * nz;
+        if (dot >= minCos) {
+          this.damageNest(n, u.def.damage * 1.4, u);
+        }
+      }
+    }
+  }
+
+  fireTankShell(u, tx, tz) {
+    u.attackTimer = u.def.attackCooldown;
+    u.attackAnim = 1.0;
+    if (u.model.parts.muzzleFlash) u.model.parts.muzzleFlash.visible = true;
+
+    const sx = u.x + Math.sin(u.turretAngle) * 2.1;
+    const sz = u.z + Math.cos(u.turretAngle) * 2.1;
+    const sy = getTerrainHeight(u.x, u.z) + 1.45;
+    const dist = Math.hypot(tx - sx, tz - sz);
+
+    this.effects.spawnHitPuff(sx, sy, sz, 0xffe49a, 6);
+    this.effects.sound.playExplosion();
+
+    this.effects.spawnProjectile({
+      kind: 'shell',
+      sx,
+      sy,
+      sz,
+      tx: tx + (Math.random() - 0.5) * 0.8,
+      tz: tz + (Math.random() - 0.5) * 0.8,
+      flightTime: THREE.MathUtils.clamp(dist / 24, 0.28, 0.85),
+      arcHeight: Math.min(3.2, dist * 0.14),
+      onImpact: (ix, iz) => this.detonateSplash(u, ix, iz, u.def.splashRadius, u.def.damage, false),
+    });
+  }
+
+  throwCyclopsBoulder(u, tx, tz) {
+    u.attackTimer = u.def.attackCooldown;
+    u.throwAnim = 1.0;
+
+    const sx = u.x - Math.cos(u.facing) * 1.1;
+    const sz = u.z + Math.sin(u.facing) * 1.1;
+    const sy = getTerrainHeight(u.x, u.z) + 3.1;
+    const dist = Math.hypot(tx - sx, tz - sz);
+
+    this.effects.spawnProjectile({
+      kind: 'boulder',
+      sx,
+      sy,
+      sz,
+      tx: tx + (Math.random() - 0.5) * 0.9,
+      tz: tz + (Math.random() - 0.5) * 0.9,
+      flightTime: THREE.MathUtils.clamp(dist / 15, 0.45, 1.05),
+      arcHeight: Math.min(5.2, 1.6 + dist * 0.24),
+      onImpact: (ix, iz) => this.detonateSplash(u, ix, iz, u.def.boulderRadius, u.def.boulderDamage, true),
+    });
+  }
+
+  detonateSplash(attacker, ix, iz, radius, baseDmg, isRock) {
+    this.effects.spawnExplosion(ix, iz, radius, isRock);
+    this.cameraShake = Math.min(1, this.cameraShake + 0.45);
+    const enemyTeam = attacker.team === 'A' ? 'B' : 'A';
+
+    for (const e of this.units) {
+      if (!e.alive || e.team !== enemyTeam || e.burrowState === 'digging') continue;
+      const dx = e.x - ix;
+      const dz = e.z - iz;
+      const d = Math.hypot(dx, dz);
+      if (d <= radius + e.def.radius) {
+        const falloff = 1 - Math.max(0, d / (radius + e.def.radius)) * 0.45;
+        const mult = attacker.def.multipliers[e.type] || 1;
+        const nx = d > 0.01 ? dx / d : 0;
+        const nz = d > 0.01 ? dz / d : 1;
+        this.damageUnit(e, baseDmg * mult * falloff, attacker, nx, nz, attacker.def.knockback * falloff, {
+          isExplosive: true,
+        });
+      }
+    }
+
+    for (const n of this.nests) {
+      if (!n.alive || n.team !== enemyTeam) continue;
+      if (Math.hypot(n.x - ix, n.z - iz) <= radius + n.radius) {
+        this.damageNest(n, baseDmg * 1.25, attacker);
+      }
+    }
+
+    const blastLabel = isRock
+      ? `${TEAMS[attacker.team].label} Cyclops Boulder Smash!`
+      : attacker.type === 'flamethrower'
+      ? `${TEAMS[attacker.team].label} Fuel Tank Explosion!`
+      : `${TEAMS[attacker.team].label} Tank Shell Blast!`;
+    this.recordDrama(ix, iz, blastLabel, 2.9);
+  }
+
+  performCyclopsClubCleave(u, target, targetIsNest, enemyUnits, enemyNests, nx, nz) {
+    u.attackTimer = u.def.meleeCooldown;
+    u.attackAnim = 1.0;
+    const hitX = u.x + nx * 2.0;
+    const hitZ = u.z + nz * 2.0;
+    this.effects.spawnStompWave(hitX, hitZ, 3.6);
+    this.cameraShake = Math.min(1, this.cameraShake + 0.35);
+
+    if (targetIsNest) {
+      this.damageNest(target, u.def.damage * 1.35, u);
+    }
+
+    for (const e of enemyUnits) {
+      const dx = e.x - u.x;
+      const dz = e.z - u.z;
+      const d = Math.hypot(dx, dz) || 0.01;
+      // Wide sweeping giant club hits ALL enemies in the cleave arc (no small target cap!)
+      if (d <= u.def.meleeRange + e.def.radius + 0.4) {
+        const mult = u.def.multipliers[e.type] || 1;
+        this.damageUnit(e, u.def.damage * mult, u, dx / d, dz / d, u.def.knockback, { isExplosive: true });
+      }
+    }
+    this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} Cyclops Club Smash!`, 2.8, u.id);
+  }
+
+  evaluateMorale(u, allies, enemyUnits) {
+    let allyPower = u.def.power;
+    for (const a of allies) {
+      if (a.id === u.id || a.fleeTimer > 0) continue;
+      if (Math.hypot(a.x - u.x, a.z - u.z) <= 6.8) {
+        allyPower += a.def.power;
+      }
+    }
+
+    let enemyPower = 0;
+    let enemyCount = 0;
+    let nearGiant = false;
+    for (const e of enemyUnits) {
+      const d = Math.hypot(e.x - u.x, e.z - u.z);
+      if (d <= 7.2) {
+        enemyPower += e.def.power;
+        enemyCount++;
+        if ((e.type === 'trex' || e.type === 'cyclops' || e.type === 'tank') && d <= 6.2) nearGiant = true;
+      }
+    }
+
+    if (enemyCount === 0) return;
+
+    const hpRatio = u.hp / u.maxHp;
+    let shouldFlee = false;
+
+    if (u.type === 'trex' || u.type === 'cyclops') {
+      shouldFlee = hpRatio < 0.28 && enemyPower > allyPower * 1.45 && enemyCount >= 4;
+    } else if (u.type === 'roman' && u.shieldWallActive) {
+      // Disciplined Roman shield wall resists panic much better!
+      shouldFlee = hpRatio < 0.45 && enemyPower > allyPower * 3.4 && enemyCount >= 3;
+    } else {
+      const heavilyOutnumbered = enemyPower > allyPower * 3.1 && enemyCount >= 2;
+      const hurtAndOverwhelmed = hpRatio < 0.68 && enemyPower > allyPower * 1.9 && enemyCount >= 2;
+      const terrifiedByGiant = nearGiant && allyPower < 14 && hpRatio < 0.65;
+      shouldFlee = heavilyOutnumbered || hurtAndOverwhelmed || terrifiedByGiant;
+    }
+
+    if (!shouldFlee) return;
+
+    u.fleeTimer = 2.3 + Math.random() * 1.3;
+    u.burstLeft = 0;
+    u.chargeMomentum = 0;
+
+    if (u.carryingCorpseId) {
+      const c = this.corpses.find((item) => item.id === u.carryingCorpseId);
+      if (c) c.carrierId = null;
+      u.carryingCorpseId = null;
+    }
+    u.targetCorpseId = null;
+
+    if (u.model.parts.panicBadge) u.model.parts.panicBadge.visible = true;
+    this.stats.unitsRouted++;
+
+    if (this.elapsed - this.lastFleeFeed[u.team] > 5.5) {
+      this.lastFleeFeed[u.team] = this.elapsed;
+      this.onFeedEvent(`😱 ${TEAMS[u.team].label} ${u.def.name} are overwhelmed and fleeing!`, u.team);
+    }
+  }
+
+  updateFleeMovement(u, enemyUnits, dt) {
+    let rx = 0, rz = 0;
+    for (const e of enemyUnits) {
+      const dx = u.x - e.x;
+      const dz = u.z - e.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 10 && d > 0.01) {
+        const w = (e.def.power + 2) / (d * d + 0.5);
+        rx += (dx / d) * w;
+        rz += (dz / d) * w;
+      }
+    }
+
+    const edgeMarginX = ARENA.HALF_W - 4.0;
+    const edgeMarginZ = ARENA.HALF_D - 3.5;
+    if (Math.abs(u.x) > edgeMarginX) rx -= Math.sign(u.x) * 1.8;
+    if (Math.abs(u.z) > edgeMarginZ) rz -= Math.sign(u.z) * 1.8;
+
+    const len = Math.hypot(rx, rz);
+    if (len > 0.001) {
+      const nx = rx / len;
+      const nz = rz / len;
+      const fleeSpeed = u.def.speed * 1.24;
+      u.x += nx * fleeSpeed * dt;
+      u.z += nz * fleeSpeed * dt;
+      u.facing = lerpAngle(u.facing, Math.atan2(nx, nz), Math.min(1, dt * 13));
+      u.walkPhase += dt * (fleeSpeed * 3.1);
+    }
+  }
+
+  updateAntForaging(u, dt, foragingCounts, antTotals) {
+    const teamNests = this.nests.filter((n) => n.alive && n.state === 'active' && n.team === u.team);
+    if (teamNests.length === 0) return false;
+
+    if (u.carryingCorpseId) {
+      const corpse = this.corpses.find((c) => c.id === u.carryingCorpseId && !c.consumed && c.resurrectingForTeam === null);
+      if (!corpse) {
+        u.carryingCorpseId = null;
+        return false;
+      }
+
+      const nest = findNearest(teamNests, u.x, u.z);
+      const dx = nest.x - u.x;
+      const dz = nest.z - u.z;
+      const dist = Math.hypot(dx, dz) || 0.001;
+      const nx = dx / dist;
+      const nz = dz / dist;
+
+      const dragSpeed = u.def.speed * (corpse.biomass >= 3 ? 0.58 : 0.74);
+      u.x += nx * dragSpeed * dt;
+      u.z += nz * dragSpeed * dt;
+      u.facing = lerpAngle(u.facing, Math.atan2(nx, nz), Math.min(1, dt * 10));
+      u.walkPhase += dt * 14;
+
+      const pullX = u.x - nx * (0.45 + corpse.radius * 0.45);
+      const pullZ = u.z - nz * (0.45 + corpse.radius * 0.45);
+      corpse.x = THREE.MathUtils.lerp(corpse.x, pullX, Math.min(1, dt * 12));
+      corpse.z = THREE.MathUtils.lerp(corpse.z, pullZ, Math.min(1, dt * 12));
+
+      if (dist < 1.85) {
+        this.deliverCorpseToNest(corpse, nest);
+        u.carryingCorpseId = null;
+      }
+      return true;
+    }
+
+    if (u.targetCorpseId) {
+      const corpse = this.corpses.find(
+        (c) => c.id === u.targetCorpseId && !c.consumed && c.carrierId === null && c.resurrectingForTeam === null
+      );
+      if (!corpse) {
+        u.targetCorpseId = null;
+        return false;
+      }
+      const dx = corpse.x - u.x;
+      const dz = corpse.z - u.z;
+      const dist = Math.hypot(dx, dz) || 0.001;
+      if (dist < 0.75 + corpse.radius * 0.5) {
+        corpse.carrierId = u.id;
+        u.carryingCorpseId = corpse.id;
+        u.targetCorpseId = null;
+        return true;
+      }
+      const nx = dx / dist;
+      const nz = dz / dist;
+      u.x += nx * u.def.speed * dt;
+      u.z += nz * u.def.speed * dt;
+      u.facing = lerpAngle(u.facing, Math.atan2(nx, nz), Math.min(1, dt * 10));
+      u.walkPhase += dt * 13;
+      return true;
+    }
+
+    const maxForagers = Math.max(1, Math.floor(antTotals[u.team] * 0.22));
+    if (foragingCounts[u.team] < maxForagers && antTotals[u.team] < MAX_ANTS_PER_TEAM) {
+      let bestCorpse = null;
+      let bestDist = 10.5;
+      for (const c of this.corpses) {
+        if (c.consumed || c.carrierId !== null || c.resurrectingForTeam !== null || c.biomass <= 0) continue;
+        if (c.team === u.team) continue;
+        const d = Math.hypot(c.x - u.x, c.z - u.z);
+        if (d < bestDist) {
+          bestDist = d;
+          bestCorpse = c;
+        }
+      }
+      if (bestCorpse) {
+        u.targetCorpseId = bestCorpse.id;
+        foragingCounts[u.team]++;
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  deliverCorpseToNest(corpse, nest) {
+    corpse.consumed = true;
+    this.unitsGroup.remove(corpse.mesh);
+    nest.biomass += corpse.biomass;
+    nest.pulse = 1.0;
+
+    this.effects.spawnDirtPuff(nest.x, nest.z, TEAMS[nest.team].colorInt, 10);
+    this.effects.spawnRingPulse(nest.x, nest.z, TEAMS[nest.team].colorInt, 2.3);
+    this.effects.sound.playHatch();
+
+    const currentAnts = this.units.filter((u) => u.alive && u.team === nest.team && u.type === 'ant').length;
+    const toHatch = Math.min(Math.floor(nest.biomass * 0.68), MAX_ANTS_PER_TEAM - currentAnts);
+    if (toHatch > 0) {
+      nest.biomass = Math.max(0, nest.biomass - toHatch / 0.68);
+      for (let i = 0; i < toHatch; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const r = 1.45 + Math.random() * 0.65;
+        this.spawnUnit('ant', nest.team, nest.x + Math.cos(ang) * r, nest.z + Math.sin(ang) * r);
+      }
+      this.stats.antsHatched += toHatch;
+      const preyName = UNIT_DEFS[corpse.type].singular || UNIT_DEFS[corpse.type].name;
+      const article = /^[AEIOU]/i.test(preyName) ? 'an' : 'a';
+      this.onFeedEvent(
+        `🐜 ${TEAMS[nest.team].label} Colony dragged ${article} ${preyName} home → +${toHatch} Ant${toHatch > 1 ? 's' : ''}!`,
+        nest.team
+      );
+      this.recordDrama(nest.x, nest.z, `${TEAMS[nest.team].label} Ant Colony Hatch`, 2);
+    }
+  }
+
+  fireSoldierBullet(u, target, isNest = false) {
+    u.attackAnim = 1.0;
+    if (u.model.parts.muzzleFlash) u.model.parts.muzzleFlash.visible = true;
+
+    const sx = u.x + Math.sin(u.facing) * 0.62;
+    const sz = u.z + Math.cos(u.facing) * 0.62;
+    const sy = getTerrainHeight(u.x, u.z) + 0.9;
+    const ty = getTerrainHeight(target.x, target.z) + (isNest ? 0.65 : target.def.height * 0.55);
+
+    this.effects.spawnTracer(
+      sx,
+      sy,
+      sz,
+      target.x + (Math.random() - 0.5) * 0.25,
+      ty + (Math.random() - 0.5) * 0.2,
+      target.z + (Math.random() - 0.5) * 0.25
+    );
+
+    if (isNest) {
+      this.damageNest(target, u.def.damage * 1.15, u);
+      return;
+    }
+
+    const mult = u.def.multipliers[target.type] || 1;
+    const dmg = u.def.damage * mult;
+    const dx = target.x - u.x;
+    const dz = target.z - u.z;
+    const d = Math.hypot(dx, dz) || 1;
+    this.damageUnit(target, dmg, u, dx / d, dz / d, u.def.knockback);
+  }
+
+  performMeleeAttack(u, target, targetIsNest, allies, enemyUnits, enemyNests, nx, nz) {
+    const isCatFury = u.type === 'cat' && u.corneredFuryTimer > 0;
+    u.attackTimer = isCatFury ? u.def.furyCooldown : u.def.attackCooldown;
+    u.attackAnim = 1.0;
+
+    if (u.type === 'trex') {
+      u.attackCount++;
+      const nearbyUnits = enemyUnits.filter((e) => Math.hypot(e.x - u.x, e.z - u.z) <= u.def.stompRadius);
+      const nearbyNests = enemyNests.filter((n) => Math.hypot(n.x - u.x, n.z - u.z) <= u.def.stompRadius + 1.1);
+
+      // Alternate cleanly between devastating Chomp & Seismic Stomp so T-Rex always devours foes in crowds!
+      if (nearbyUnits.length >= 2 && u.attackCount % 2 === 0) {
+        this.effects.spawnStompWave(u.x, u.z, u.def.stompRadius);
+        this.cameraShake = Math.min(1, this.cameraShake + 0.55);
+        this.stats.stompHits += nearbyUnits.length;
+
+        for (const e of nearbyUnits) {
+          const ex = e.x - u.x;
+          const ez = e.z - u.z;
+          const ed = Math.hypot(ex, ez) || 0.1;
+          const mult = u.def.multipliers[e.type] || 1;
+          this.damageUnit(e, u.def.stompDamage * mult, u, ex / ed, ez / ed, u.def.knockback, { isExplosive: true });
+        }
+        for (const n of nearbyNests) this.damageNest(n, u.def.stompDamage * 1.4, u);
+        this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} T-Rex Seismic Stomp`, 3.2, u.id);
+        return;
+      }
+
+      // Colossal Jaw Chomp (instantly devours primary infantry target + snaps up to 2 adjacent foes right in front!)
+      if (targetIsNest) {
+        this.damageNest(target, u.def.damage * 1.15, u);
+      } else {
+        const mult = u.def.multipliers[target.type] || 1;
+        this.damageUnit(target, u.def.damage * mult, u, nx, nz, u.def.knockback * 0.9, { isExplosive: true });
+
+        let extraBites = 0;
+        for (const e of enemyUnits) {
+          if (e.id === target.id || !e.alive) continue;
+          if (Math.hypot(e.x - target.x, e.z - target.z) <= 2.2) {
+            const em = u.def.multipliers[e.type] || 1;
+            this.damageUnit(e, u.def.damage * 0.72 * em, u, nx, nz, u.def.knockback * 0.75, { isExplosive: true });
+            extraBites++;
+            if (extraBites >= 2) break;
+          }
+        }
+      }
+      this.effects.spawnHitPuff(target.x, getTerrainHeight(target.x, target.z) + 1.0, target.z, 0xffd27d, 9);
+      this.cameraShake = Math.min(1, this.cameraShake + 0.32);
+      this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} T-Rex Chomp`, 2.6, u.id);
+      return;
+    }
+
+    // APE POWERHOUSE GROUND-POUND SMASH!
+    if (u.type === 'ape') {
+      this.effects.spawnStompWave(u.x + nx * 0.9, u.z + nz * 0.9, u.def.smashRadius);
+      if (targetIsNest) {
+        this.damageNest(target, u.def.damage * 1.2, u);
+      } else {
+        const mult = u.def.multipliers[target.type] || 1;
+        this.damageUnit(target, u.def.damage * mult, u, nx, nz, u.def.knockback, { isExplosive: true });
+      }
+      for (const e of enemyUnits) {
+        if (e.id === target.id) continue;
+        const dx = e.x - u.x;
+        const dz = e.z - u.z;
+        const d = Math.hypot(dx, dz) || 0.01;
+        if (d <= u.def.smashRadius) {
+          const mult = u.def.multipliers[e.type] || 1;
+          this.damageUnit(e, u.def.smashDamage * mult, u, dx / d, dz / d, u.def.knockback * 0.8, { isExplosive: true });
+        }
+      }
+      this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} Ape Ground-Pound!`, 2.3, u.id);
+      return;
+    }
+
+    if (targetIsNest) {
+      const dmg = u.type === 'unicorn' && u.chargeMomentum > 0.45 ? u.def.chargeDamage : u.def.damage;
+      this.damageNest(target, dmg * 1.1, u);
+      if (u.type === 'unicorn') u.chargeMomentum = 0;
+      return;
+    }
+
+    if (u.type === 'unicorn') {
+      const isCharge = u.chargeMomentum > 0.45;
+      const baseDmg = isCharge ? u.def.chargeDamage : u.def.damage;
+      const mult = u.def.multipliers[target.type] || 1;
+      this.damageUnit(target, baseDmg * mult, u, nx, nz, isCharge ? u.def.knockback : u.def.knockback * 0.45);
+      this.effects.spawnHitPuff(target.x, getTerrainHeight(target.x, target.z) + 0.9, target.z, 0xffe478, isCharge ? 9 : 4);
+      if (isCharge) this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} Unicorn Horn Charge`, 2.5, u.id);
+      u.chargeMomentum = 0;
+      return;
+    }
+
+    if (u.type === 'zombie') {
+      const mult = u.def.multipliers[target.type] || 1;
+      if (target.def.organic && target.infectedByTeam !== u.team) {
+        target.infectedByTeam = u.team;
+        target.infectedTimer = 9.0;
+        this.effects.spawnInfectionBurst(target.x, getTerrainHeight(target.x, target.z) + 0.5, target.z, 5);
+      }
+      this.damageUnit(target, u.def.damage * mult, u, nx, nz, u.def.knockback);
+      return;
+    }
+
+    if (u.type === 'cat') {
+      const baseDmg = isCatFury ? u.def.furyDamage : u.def.damage;
+      const mult = u.def.multipliers[target.type] || 1;
+      this.damageUnit(target, baseDmg * mult, u, nx, nz, isCatFury ? u.def.knockback * 1.5 : u.def.knockback);
+
+      // Swirling cartoon dust cloud when Cats attack in mass (2+ cats fighting nearby) or in Cornered Fury!
+      let nearbyCats = 0;
+      for (const a of allies) {
+        if (a.type === 'cat' && Math.hypot(a.x - u.x, a.z - u.z) <= 3.8) nearbyCats++;
+      }
+      if (nearbyCats >= 2 || isCatFury) {
+        this.effects.spawnCatFightCloud(
+          (u.x + target.x) * 0.5,
+          (u.z + target.z) * 0.5,
+          nearbyCats >= 3 ? 1.35 : 1.05
+        );
+      }
+      if (isCatFury) {
+        this.effects.spawnHitPuff(target.x, getTerrainHeight(target.x, target.z) + 0.65, target.z, 0xffc847, 5);
+      }
+      return;
+    }
+
+    // Ant, Rat, Roman Legion melee strike
+    const mult = u.def.multipliers[target.type] || 1;
+    this.damageUnit(target, u.def.damage * mult, u, nx, nz, u.def.knockback);
+  }
+
+  damageUnit(target, amount, attacker, dirX, dirZ, knockback, opts = {}) {
+    if (!target.alive) return;
+
+    let dmg = amount;
+
+    // Roman Shield Wall blocks 45% of non-fire, non-explosive attacks!
+    if (target.type === 'roman' && target.shieldWallActive && !opts.isFire && !opts.isExplosive) {
+      dmg *= 0.55;
+      if (Math.random() < 0.4) {
+        this.effects.spawnHitPuff(target.x, getTerrainHeight(target.x, target.z) + 0.9, target.z, 0xffe478, 3);
+        this.effects.sound.playClink();
+      }
+    }
+
+    // Heavy Tank Armor: resists bullets, swords, claws, horns & zombie bites (65% reduction),
+    // but does NOT protect against small swarmers crawling inside (Ants/Rats), Flamethrowers/Fire, or heavy giants/explosives!
+    if (target.def.armored && !opts.isFire && !opts.isExplosive) {
+      const bypassArmor =
+        attacker &&
+        (attacker.type === 'ant' ||
+          attacker.type === 'rat' ||
+          attacker.type === 'flamethrower' ||
+          attacker.type === 'trex' ||
+          attacker.type === 'cyclops' ||
+          attacker.type === 'ape' ||
+          attacker.type === 'tank');
+      if (!bypassArmor) {
+        dmg *= 0.35;
+        if (Math.random() < 0.5) {
+          this.effects.spawnHitPuff(target.x, getTerrainHeight(target.x, target.z) + 1.05, target.z, 0xd8e6ff, 3);
+          this.effects.sound.playClink();
+        }
+      }
+    }
+
+    target.hp -= dmg;
+    target.hitFlash = 1.0;
+
+    const massFactor = 1 / Math.max(1, target.def.corpseMass * 0.75);
+    target.vx += dirX * knockback * massFactor;
+    target.vz += dirZ * knockback * massFactor;
+
+    const ty = getTerrainHeight(target.x, target.z);
+
+    if (target.type === 'unicorn') {
+      this.effects.spawnRainbowBlood(target.x, ty + 0.5, target.z, target.hp <= 0 ? 2.4 : 0.9);
+      this.stats.rainbowSplashes++;
+    } else if (Math.random() < 0.45) {
+      this.effects.spawnHitPuff(target.x, ty + target.def.height * 0.5, target.z, 0xfff2dc, 3);
+    }
+
+    if (target.hp <= 0) {
+      this.killUnit(target, attacker, dirX, dirZ);
+    }
+  }
+
+  killUnit(u, attacker, dirX, dirZ) {
+    u.alive = false;
+    if (attacker) {
+      if (attacker.team === 'A') this.stats.killsA++;
+      else this.stats.killsB++;
+    }
+
+    if (u.carryingCorpseId) {
+      const c = this.corpses.find((item) => item.id === u.carryingCorpseId);
+      if (c) c.carrierId = null;
+      u.carryingCorpseId = null;
+    }
+
+    // WWII Flamethrower volatile fuel tank explodes on death!
+    if (u.type === 'flamethrower') {
+      this.detonateSplash(u, u.x, u.z, 2.9, 26, false);
+    }
+
+    // Tank blows up in a massive ammo-rack explosion, damaging & launching nearby units!
+    if (u.type === 'tank') {
+      this.effects.spawnTankDeathExplosion(u.x, u.z);
+      this.cameraShake = Math.min(1, this.cameraShake + 0.85);
+      const blastRadius = 5.2;
+      for (const other of this.units) {
+        if (!other.alive || other.id === u.id || other.burrowState === 'digging') continue;
+        const dx = other.x - u.x;
+        const dz = other.z - u.z;
+        const d = Math.hypot(dx, dz);
+        if (d <= blastRadius + other.def.radius) {
+          const falloff = 1 - Math.max(0, d / (blastRadius + other.def.radius)) * 0.55;
+          const nx = d > 0.01 ? dx / d : 0;
+          const nz = d > 0.01 ? dz / d : 1;
+          this.damageUnit(other, 68 * falloff, u, nx, nz, 14.5 * falloff, { isExplosive: true });
+          if (other.alive) {
+            other.burnTimer = Math.max(other.burnTimer, 2.8);
+            other.burnTeam = u.team;
+          }
+        }
+      }
+      for (const n of this.nests) {
+        if (!n.alive) continue;
+        if (Math.hypot(n.x - u.x, n.z - u.z) <= blastRadius + n.radius) {
+          this.damageNest(n, 75, u);
+        }
+      }
+      this.onFeedEvent(`💥 A ${TEAMS[u.team].label} Tank exploded in a massive fireball!`, attacker ? attacker.team : 'neutral');
+      this.recordDrama(u.x, u.z, 'Tank Exploded!', 3.8);
+      // Remove blown-up tank hull completely (replaced by flying steel debris & scorched crater!)
+      this.unitsGroup.remove(u.model.root);
+      return;
+    }
+
+    const zombieTeam =
+      u.def.organic && (attacker?.type === 'zombie' ? attacker.team : u.infectedByTeam);
+
+    if (u.type === 'unicorn') {
+      this.recordDrama(u.x, u.z, 'Rainbow Splashdown!', 2.4);
+    } else if (u.type === 'trex') {
+      this.onFeedEvent(`🦖 A ${TEAMS[u.team].label} T-Rex has fallen!`, attacker ? attacker.team : 'neutral');
+      this.recordDrama(u.x, u.z, 'Fallen T-Rex!', 3.6);
+    } else if (u.type === 'cyclops') {
+      this.onFeedEvent(`👁️ A ${TEAMS[u.team].label} Cyclops toppled!`, attacker ? attacker.team : 'neutral');
+      this.recordDrama(u.x, u.z, 'Fallen Cyclops!', 3.5);
+    }
+
+    const mesh = u.model.root;
+    if (u.model.parts.baseRing) u.model.parts.baseRing.visible = false;
+    if (u.model.parts.panicBadge) u.model.parts.panicBadge.visible = false;
+    if (u.model.parts.fireAura) u.model.parts.fireAura.visible = false;
+    if (u.model.parts.muzzleFlash) u.model.parts.muzzleFlash.visible = false;
+    if (u.model.parts.infectRing) u.model.parts.infectRing.visible = Boolean(zombieTeam);
+
+    const corpse = {
+      id: this.nextId++,
+      type: u.type,
+      team: u.team,
+      x: u.x,
+      z: u.z,
+      vx: dirX * 2.2,
+      vz: dirZ * 2.2,
+      radius: u.def.radius,
+      biomass: u.def.biomassValue,
+      mesh,
+      tumble: 0,
+      tumbleAxis: Math.random() > 0.5 ? 1 : -1,
+      age: 0,
+      consumed: false,
+      carrierId: null,
+      resurrectingForTeam: zombieTeam || null,
+      resurrectTimer: zombieTeam ? 1.35 : 0,
+    };
+
+    this.corpses.push(corpse);
+
+    if (zombieTeam) {
+      this.effects.spawnInfectionBurst(u.x, getTerrainHeight(u.x, u.z) + 0.4, u.z, 10);
+    }
+  }
+
+  updateCorpses(dt) {
+    for (let i = this.corpses.length - 1; i >= 0; i--) {
+      const c = this.corpses[i];
+      if (c.consumed) {
+        this.corpses.splice(i, 1);
+        continue;
+      }
+
+      c.age += dt;
+      c.tumble = Math.min(1, c.tumble + dt * 4.2);
+
+      if (c.carrierId === null) {
+        c.x = THREE.MathUtils.clamp(c.x + c.vx * dt, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
+        c.z = THREE.MathUtils.clamp(c.z + c.vz * dt, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
+        c.vx *= Math.exp(-6 * dt);
+        c.vz *= Math.exp(-6 * dt);
+      }
+
+      const y = getTerrainHeight(c.x, c.z);
+      const lift = c.carrierId !== null ? 0.24 : 0.14;
+      c.mesh.position.set(c.x, y + lift, c.z);
+      // Tanks stay upright-tilted slightly when wrecked; organic miniatures tumble sideways
+      const tumbleAngle = c.type === 'tank' ? 0.22 : Math.PI * 0.47;
+      c.mesh.rotation.z = c.tumble * tumbleAngle * c.tumbleAxis;
+
+      if (c.resurrectingForTeam) {
+        c.resurrectTimer -= dt;
+        c.mesh.position.x += Math.sin(c.age * 45) * 0.05;
+        if (Math.random() < dt * 8) {
+          this.effects.spawnParticle(
+            c.x + (Math.random() - 0.5) * 0.5,
+            y + 0.3,
+            c.z + (Math.random() - 0.5) * 0.5,
+            0,
+            2.1,
+            0,
+            0x8dff42,
+            0.1,
+            0.5,
+            -1.2,
+            false
+          );
+        }
+        if (c.resurrectTimer <= 0) {
+          const zTeam = c.resurrectingForTeam;
+          this.unitsGroup.remove(c.mesh);
+          this.corpses.splice(i, 1);
+
+          const spawnCount = c.type === 'trex' || c.type === 'cyclops' ? 3 : c.type === 'ape' ? 2 : 1;
+          for (let k = 0; k < spawnCount; k++) {
+            const ang = (k / spawnCount) * Math.PI * 2;
+            const r = spawnCount > 1 ? 0.9 : 0;
+            this.spawnUnit('zombie', zTeam, c.x + Math.cos(ang) * r, c.z + Math.sin(ang) * r, { force: true });
+          }
+          this.stats.zombiesTurned += spawnCount;
+          this.effects.spawnInfectionBurst(c.x, y + 0.5, c.z, 14);
+          this.effects.spawnRingPulse(c.x, c.z, 0x8dff42, 2.2);
+          const victimName = UNIT_DEFS[c.type].singular || UNIT_DEFS[c.type].name;
+          this.onFeedEvent(
+            `🧟 Infected ${victimName} rose as ${spawnCount > 1 ? `${spawnCount} ` : ''}${TEAMS[zTeam].label} Zombie${spawnCount > 1 ? 's' : ''}!`,
+            zTeam
+          );
+          this.recordDrama(c.x, c.z, 'Zombie Outbreak Conversion!', 2.7);
+        }
+        continue;
+      }
+
+      if (c.carrierId === null && c.age > 20) {
+        const shrink = Math.max(0.01, 1 - (c.age - 20) / 1.5);
+        c.mesh.scale.setScalar(shrink);
+        if (c.age > 21.5) {
+          this.unitsGroup.remove(c.mesh);
+          this.corpses.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  applySeparation(dt) {
+    const alive = this.units.filter((u) => u.alive && u.burrowState !== 'digging');
+    const n = alive.length;
+    for (let i = 0; i < n; i++) {
+      const a = alive[i];
+      for (let j = i + 1; j < n; j++) {
+        const b = alive[j];
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const minDist = (a.def.radius + b.def.radius) * 0.92;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < minDist * minDist && distSq > 0.00001) {
+          const dist = Math.sqrt(distSq);
+          const overlap = (minDist - dist) * 4.5 * dt;
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const totalMass = a.def.corpseMass + b.def.corpseMass;
+          const shareA = b.def.corpseMass / totalMass;
+          const shareB = a.def.corpseMass / totalMass;
+          a.x -= nx * overlap * shareA;
+          a.z -= nz * overlap * shareA;
+          b.x += nx * overlap * shareB;
+          b.z += nz * overlap * shareB;
+        }
+      }
+    }
+  }
+
+  animateUnitModel(u, dt) {
+    const root = u.model.root;
+    const parts = u.model.parts;
+    const baseY = getTerrainHeight(u.x, u.z);
+
+    const hopAmp =
+      u.type === 'tank' ? 0.025 :
+      u.type === 'ant' || u.type === 'rat' ? 0.06 :
+      u.type === 'trex' || u.type === 'cyclops' || u.type === 'ape' ? 0.14 :
+      u.type === 'unicorn' || u.type === 'cat' ? 0.16 : 0.09;
+    const panicBoost = u.fleeTimer > 0 ? 1.45 : 1.0;
+    const hop = Math.abs(Math.sin(u.walkPhase)) * hopAmp * panicBoost;
+
+    root.position.set(u.x, baseY + hop, u.z);
+    root.rotation.y = u.facing;
+
+    parts.body.rotation.z =
+      u.type === 'tank'
+        ? Math.sin(u.walkPhase) * 0.025
+        : Math.sin(u.walkPhase) * (u.fleeTimer > 0 ? 0.2 : u.type === 'zombie' ? 0.16 : 0.08);
+
+    // Expressive universal attack lunge / recoil + per-unit signature attack animation!
+    const atkArc = Math.sin(u.attackAnim * Math.PI);
+    parts.body.position.z = 0;
+    parts.body.position.y = 0;
+    parts.body.rotation.x = 0;
+    parts.body.rotation.y = 0;
+
+    // Flickering 3D burning flame aura when on fire!
+    if (parts.fireAura && parts.fireAura.visible) {
+      const f = 0.85 + Math.sin(this.elapsed * 26 + u.id) * 0.24;
+      parts.fireAura.scale.set(f, 0.9 + Math.cos(this.elapsed * 31 + u.id) * 0.28, f);
+      parts.fireAura.rotation.y += dt * 7.0;
+    }
+
+    if (parts.panicBadge && parts.panicBadge.visible) {
+      parts.panicBadge.position.y = parts.panicBaseY + Math.sin(this.elapsed * 16 + u.id) * 0.14;
+      parts.panicBadge.rotation.y += dt * 4.5;
+    }
+
+    if (u.type === 'trex') {
+      parts.body.position.z = atkArc * 0.48;
+      parts.body.rotation.x = atkArc * 0.22;
+      if (parts.lowerJaw) parts.lowerJaw.rotation.x = 0.08 + atkArc * 0.72;
+      if (parts.head) parts.head.rotation.x = atkArc * 0.28;
+      if (parts.tail) parts.tail.rotation.y = Math.sin(u.walkPhase * 0.85) * 0.34;
+      if (parts.legs) {
+        parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.45;
+        parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.45;
+      }
+    } else if (u.type === 'cyclops') {
+      // Sweeping club cleave twists entire torso + slams club down; boulder throw whips arm overhead!
+      parts.body.rotation.y = atkArc * -0.52;
+      parts.body.position.z = atkArc * 0.35;
+      if (parts.clubArm) {
+        const swing = u.attackAnim > 0.55 ? -(u.attackAnim - 0.55) * 4.2 : -atkArc * 1.65;
+        parts.clubArm.rotation.x = swing + Math.sin(u.walkPhase) * 0.18;
+      }
+      if (parts.throwArm) {
+        const whip = Math.sin(u.throwAnim * Math.PI);
+        parts.throwArm.rotation.x = -whip * 2.1;
+      }
+      if (parts.handBoulder) {
+        parts.handBoulder.visible = u.throwAnim < 0.25;
+      }
+      if (parts.legs) {
+        parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.42;
+        parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.42;
+      }
+    } else if (u.type === 'tank') {
+      // Heavy hydraulic cannon recoil + hull rocking back on its tracks!
+      parts.body.rotation.x = -atkArc * 0.14;
+      parts.body.position.z = -atkArc * 0.22;
+      if (parts.turret) {
+        parts.turret.rotation.y = u.turretAngle - u.facing;
+      }
+      if (parts.barrelGroup) {
+        parts.barrelGroup.position.z = 0.62 - atkArc * 0.36;
+      }
+      if (parts.muzzleFlash && u.attackAnim < 0.72) {
+        parts.muzzleFlash.visible = false;
+      }
+    } else if (u.type === 'ape') {
+      // Explosive silverback double-fist overhead ground-pound!
+      parts.body.position.z = atkArc * 0.42;
+      parts.body.rotation.x = u.attackAnim > 0.55 ? -0.22 : atkArc * 0.34;
+      if (parts.arms) {
+        const slam = u.attackAnim > 0.5 ? -(u.attackAnim - 0.5) * 4.6 : atkArc * 1.55;
+        parts.arms[0].rotation.x = slam + Math.sin(u.walkPhase) * 0.35;
+        parts.arms[1].rotation.x = slam - Math.sin(u.walkPhase) * 0.35;
+      }
+      if (parts.legs) {
+        parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.38;
+        parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.38;
+      }
+    } else if (u.type === 'roman') {
+      // Crisp shield brace + forward Gladius thrust!
+      parts.body.position.z = atkArc * 0.24;
+      parts.body.rotation.y = -atkArc * 0.24;
+      if (parts.shield) {
+        parts.shield.position.x = u.shieldWallActive ? -0.14 : -0.32;
+        parts.shield.position.z = u.shieldWallActive ? 0.38 : 0.26;
+      }
+      if (parts.sword) {
+        parts.sword.position.z = 0.16 + atkArc * 0.48;
+      }
+      if (parts.legs) {
+        parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.42;
+        parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.42;
+      }
+    } else if (u.type === 'flamethrower') {
+      // Braced stance + nozzle vibration while spraying roaring fire!
+      parts.body.rotation.x = -atkArc * 0.1;
+      if (parts.weapon) {
+        parts.weapon.position.z = 0.18 - atkArc * 0.08;
+        parts.weapon.rotation.y = atkArc * Math.sin(this.elapsed * 32) * 0.12;
+      }
+      if (parts.pilotFlame) {
+        const s = 0.9 + Math.sin(this.elapsed * 22 + u.id) * 0.25 + u.attackAnim * 0.85;
+        parts.pilotFlame.scale.set(0.09 * s, 0.12 * s, 0.09 * s);
+      }
+      if (parts.legs) {
+        parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.42;
+        parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.42;
+      }
+    } else if (u.type === 'cat') {
+      // Agile pouncing leap & claw swipe + arched fury back!
+      const fury = u.corneredFuryTimer > 0;
+      parts.body.position.z = atkArc * 0.34;
+      parts.body.position.y = atkArc * 0.28;
+      parts.body.rotation.x = -atkArc * 0.38;
+      if (parts.torso) {
+        parts.torso.position.y = fury ? 0.46 : 0.38;
+      }
+      if (parts.tail) {
+        parts.tail.rotation.z = Math.sin(this.elapsed * (fury ? 22 : 7) + u.id) * 0.35;
+      }
+      if (parts.legs) {
+        const s = Math.sin(u.walkPhase) * 0.55;
+        parts.legs[0].rotation.x = s - atkArc * 0.95;
+        parts.legs[1].rotation.x = s - atkArc * 0.85;
+        parts.legs[2].rotation.x = -s;
+        parts.legs[3].rotation.x = -s;
+      }
+    } else if (u.type === 'rat') {
+      // Ferocious forward pounce lunge + vivid RED eyes when attacking!
+      parts.body.position.z = atkArc * 0.26;
+      parts.body.position.y = atkArc * 0.14;
+      parts.body.rotation.x = atkArc * 0.24;
+      if (parts.eyeMat) {
+        parts.eyeMat.color.setHex(u.redEyesActive ? 0xff1426 : 0x1a1c22);
+      }
+      if (parts.tail) {
+        parts.tail.rotation.y = Math.sin(u.walkPhase * 1.6) * 0.42;
+      }
+    } else if (u.type === 'unicorn') {
+      // Charging lunge & horn-stab thrust!
+      parts.body.position.z = atkArc * 0.44;
+      parts.body.rotation.x = atkArc * 0.2;
+      if (parts.head) parts.head.rotation.x = u.chargeMomentum * 0.48 + atkArc * 0.68;
+      if (parts.legs) {
+        const s = Math.sin(u.walkPhase);
+        parts.legs[0].rotation.x = s * 0.55;
+        parts.legs[1].rotation.x = s * 0.42;
+        parts.legs[2].rotation.x = -s * 0.55;
+        parts.legs[3].rotation.x = -s * 0.42;
+      }
+      if (parts.tail) parts.tail.rotation.x = 0.2 + Math.sin(u.walkPhase * 1.4) * 0.22;
+    } else if (u.type === 'soldier') {
+      // Crisp AR-15 kickback recoil + shoulder flinch!
+      parts.body.rotation.x = -atkArc * 0.12;
+      if (parts.muzzleFlash && u.attackAnim < 0.72) parts.muzzleFlash.visible = false;
+      if (parts.weapon) parts.weapon.position.z = 0.18 - atkArc * 0.14;
+      if (parts.legs) {
+        parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.45;
+        parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.45;
+      }
+    } else if (u.type === 'zombie') {
+      // Shambling lunge + downward chomping grab!
+      parts.body.position.z = atkArc * 0.24;
+      parts.body.rotation.x = atkArc * 0.26;
+      if (parts.arms) {
+        const lunge = atkArc * 0.65;
+        parts.arms[0].rotation.x = Math.PI * 0.46 - lunge + Math.sin(u.walkPhase) * 0.15;
+        parts.arms[1].rotation.x = Math.PI * 0.42 - lunge - Math.sin(u.walkPhase) * 0.15;
+      }
+      if (parts.legs) {
+        parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.35;
+        parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.35;
+      }
+    } else if (u.type === 'ant') {
+      // Forward bite lunge + snapping mandibles!
+      parts.body.position.z = atkArc * 0.22;
+      if (parts.head) parts.head.rotation.x = atkArc * 0.4;
+      if (parts.mandibles) {
+        parts.mandibles[0].rotation.z = 0.35 + atkArc * 0.42;
+        parts.mandibles[1].rotation.z = -0.35 - atkArc * 0.42;
+      }
+      if (parts.legs) {
+        for (let i = 0; i < parts.legs.length; i++) {
+          parts.legs[i].rotation.x = Math.sin(u.walkPhase * 1.5 + i) * 0.4;
+        }
+      }
+    }
+
+    if (u.hitFlash > 0 && u.popProgress >= 1) {
+      const sq = 1 + u.hitFlash * 0.12;
+      root.scale.set(sq, 1 / sq, sq);
+    } else if (u.popProgress >= 1) {
+      root.scale.set(1, 1, 1);
+    }
+  }
+
+  getBroadcastTelemetry() {
+    const alive = this.units.filter((u) => u.alive && u.burrowState !== 'digging');
+    const standingNests = this.nests.filter((n) => n.alive);
+
+    if (alive.length === 0 && standingNests.length === 0) {
+      return {
+        center: { x: 0, z: 0 },
+        hotspot: { x: 0, z: 0 },
+        spread: 14,
+        hero: null,
+        drama: this.lastDramaEvent,
+      };
+    }
+
+    let sumX = 0, sumZ = 0, count = 0;
+    let minX = 99, maxX = -99, minZ = 99, maxZ = -99;
+    for (const u of alive) {
+      sumX += u.x; sumZ += u.z; count++;
+      if (u.x < minX) minX = u.x;
+      if (u.x > maxX) maxX = u.x;
+      if (u.z < minZ) minZ = u.z;
+      if (u.z > maxZ) maxZ = u.z;
+    }
+    for (const n of standingNests) {
+      sumX += n.x; sumZ += n.z; count++;
+      if (n.x < minX) minX = n.x;
+      if (n.x > maxX) maxX = n.x;
+      if (n.z < minZ) minZ = n.z;
+      if (n.z > maxZ) maxZ = n.z;
+    }
+    const center = { x: sumX / count, z: sumZ / count };
+    const spread = Math.max(8, Math.hypot(maxX - minX, maxZ - minZ));
+
+    let hotspot = { ...center };
+    if (this.hotspots.length > 0) {
+      let hx = 0, hz = 0, hw = 0;
+      for (const h of this.hotspots) {
+        hx += h.x * h.weight;
+        hz += h.z * h.weight;
+        hw += h.weight;
+      }
+      hotspot = { x: hx / hw, z: hz / hw };
+    }
+
+    let hero = null;
+    let heroScore = -1;
+    for (const u of alive) {
+      let s = 1;
+      if (u.type === 'trex' || u.type === 'cyclops') s = 9;
+      else if (u.type === 'tank') s = 8.5;
+      else if (u.type === 'ape') s = 7.5;
+      else if (u.type === 'unicorn') s = 6 + u.chargeMomentum * 4;
+      else if (u.type === 'flamethrower') s = 6.2;
+      else if (u.type === 'ant' && u.carryingCorpseId) s = 6.5;
+      else if (u.fleeTimer > 0) s = 5.8;
+      else if (u.type === 'soldier' && u.burstLeft > 0) s = 4;
+      else if (u.type === 'zombie' || u.type === 'roman') s = 3.5;
+      if (u.attackAnim > 0.2) s += 2.5;
+      if (s > heroScore) {
+        heroScore = s;
+        hero = u;
+      }
+    }
+
+    return {
+      center,
+      hotspot,
+      spread,
+      hero,
+      drama: this.lastDramaEvent,
+    };
+  }
+}
+
+function findNearest(list, x, z) {
+  let best = list[0];
+  let bestD = Infinity;
+  for (const item of list) {
+    const d = Math.hypot(item.x - x, item.z - z);
+    if (d < bestD) {
+      bestD = d;
+      best = item;
+    }
+  }
+  return best;
+}
+
+function lerpAngle(a, b, t) {
+  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
+}

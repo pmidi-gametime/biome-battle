@@ -1,0 +1,1216 @@
+import * as THREE from '../../vendor/three.module.min.js';
+import { TEAMS } from '../config/units.js';
+
+// Shared geometry cache so 200+ miniatures stay silky smooth
+const GEO = {
+  sphere: new THREE.SphereGeometry(1, 14, 12),
+  sphereLow: new THREE.SphereGeometry(1, 10, 8),
+  capsule: new THREE.CapsuleGeometry(0.5, 0.7, 6, 12),
+  cyl: new THREE.CylinderGeometry(1, 1, 1, 12),
+  cone: new THREE.ConeGeometry(1, 1, 12),
+  box: new THREE.BoxGeometry(1, 1, 1),
+  torus: new THREE.TorusGeometry(1, 0.14, 8, 24),
+  ring: new THREE.CylinderGeometry(1, 1.08, 0.08, 20),
+};
+
+const matCache = new Map();
+export function toyMat(hex, roughness = 0.48, metalness = 0.04, extra = null) {
+  const key = `${hex}_${roughness}_${metalness}_${extra ? JSON.stringify(extra) : ''}`;
+  if (matCache.has(key)) return matCache.get(key);
+  const m = new THREE.MeshStandardMaterial({
+    color: hex,
+    roughness,
+    metalness,
+    ...(extra || {}),
+  });
+  matCache.set(key, m);
+  return m;
+}
+
+function makeBaseRing(radius, teamId) {
+  const team = TEAMS[teamId];
+  const base = new THREE.Mesh(GEO.ring, toyMat(team.colorInt, 0.35, 0.08));
+  base.scale.set(radius, 1, radius);
+  base.position.y = 0.04;
+  base.receiveShadow = true;
+  base.castShadow = false;
+  return base;
+}
+
+function enableShadows(root) {
+  root.traverse((obj) => {
+    if (obj.isMesh && !obj.userData.noShadow) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+    }
+  });
+}
+
+/**
+ * Builds a procedural toy-box miniature 3D model for any of the 12 unit types.
+ */
+export function createUnitModel(type, teamId) {
+  const team = TEAMS[teamId];
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  root.add(body);
+
+  const parts = { body, teamId };
+  const teamMat = toyMat(team.colorInt, 0.36, 0.06);
+
+  if (type === 'ant') {
+    const base = makeBaseRing(0.32, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const shellMat = toyMat(teamId === 'A' ? 0x2e2a38 : 0x4b1d1d, 0.28, 0.12);
+    const darkMat = toyMat(0x1e1a1a, 0.4, 0.05);
+
+    const gaster = new THREE.Mesh(GEO.sphereLow, shellMat);
+    gaster.scale.set(0.18, 0.16, 0.25);
+    gaster.position.set(0, 0.22, -0.25);
+    body.add(gaster);
+
+    const stripe = new THREE.Mesh(GEO.torus, teamMat);
+    stripe.scale.set(0.16, 0.16, 0.16);
+    stripe.position.set(0, 0.22, -0.24);
+    body.add(stripe);
+
+    const thorax = new THREE.Mesh(GEO.sphereLow, shellMat);
+    thorax.scale.set(0.13, 0.12, 0.17);
+    thorax.position.set(0, 0.2, 0.02);
+    body.add(thorax);
+
+    const head = new THREE.Group();
+    head.position.set(0, 0.23, 0.24);
+    body.add(head);
+    const headMesh = new THREE.Mesh(GEO.sphereLow, shellMat);
+    headMesh.scale.set(0.15, 0.13, 0.15);
+    head.add(headMesh);
+
+    const mandibles = [];
+    for (const side of [-1, 1]) {
+      const mand = new THREE.Mesh(GEO.cone, teamMat);
+      mand.scale.set(0.04, 0.13, 0.04);
+      mand.position.set(side * 0.07, -0.02, 0.14);
+      mand.rotation.x = Math.PI * 0.48;
+      mand.rotation.z = side * -0.35;
+      head.add(mand);
+      mandibles.push(mand);
+
+      const ant = new THREE.Mesh(GEO.cyl, darkMat);
+      ant.scale.set(0.014, 0.18, 0.014);
+      ant.position.set(side * 0.06, 0.11, 0.09);
+      ant.rotation.x = 0.65;
+      ant.rotation.z = side * -0.45;
+      head.add(ant);
+    }
+
+    const legs = [];
+    for (const side of [-1, 1]) {
+      for (const zOff of [-0.1, 0.02, 0.14]) {
+        const leg = new THREE.Mesh(GEO.cyl, darkMat);
+        leg.scale.set(0.022, 0.22, 0.022);
+        leg.position.set(side * 0.16, 0.11, zOff);
+        leg.rotation.z = side * 0.72;
+        body.add(leg);
+        legs.push(leg);
+      }
+    }
+
+    parts.head = head;
+    parts.legs = legs;
+    parts.mandibles = mandibles;
+  } else if (type === 'cat') {
+    const base = makeBaseRing(0.45, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const furMat = toyMat(0xe89b52, 0.56, 0.02);
+    const creamMat = toyMat(0xfff0d6, 0.58, 0.02);
+    const pinkMat = toyMat(0xff9bb0, 0.5, 0.02);
+    const eyeMat = toyMat(0x49d46e, 0.2, 0.1);
+    const bellMat = toyMat(0xffd24c, 0.25, 0.45);
+
+    const torso = new THREE.Mesh(GEO.capsule, furMat);
+    torso.rotation.x = Math.PI / 2;
+    torso.scale.set(0.42, 0.48, 0.4);
+    torso.position.set(0, 0.38, 0);
+    body.add(torso);
+
+    const chest = new THREE.Mesh(GEO.sphereLow, creamMat);
+    chest.scale.set(0.18, 0.18, 0.16);
+    chest.position.set(0, 0.34, 0.28);
+    body.add(chest);
+
+    // Team collar + tiny gold bell
+    const collar = new THREE.Mesh(GEO.torus, teamMat);
+    collar.scale.set(0.18, 0.18, 0.22);
+    collar.position.set(0, 0.46, 0.31);
+    collar.rotation.x = 0.45;
+    body.add(collar);
+
+    const bell = new THREE.Mesh(GEO.sphereLow, bellMat);
+    bell.scale.setScalar(0.055);
+    bell.position.set(0, 0.36, 0.42);
+    body.add(bell);
+
+    // 4 nimble legs
+    const legs = [];
+    for (const [lx, lz] of [[-0.13, 0.24], [0.13, 0.24], [-0.13, -0.22], [0.13, -0.22]]) {
+      const leg = new THREE.Mesh(GEO.cyl, furMat);
+      leg.scale.set(0.055, 0.28, 0.055);
+      leg.position.set(lx, 0.18, lz);
+      body.add(leg);
+      legs.push(leg);
+    }
+
+    // Perky cat head
+    const head = new THREE.Group();
+    head.position.set(0, 0.56, 0.36);
+    body.add(head);
+
+    const skull = new THREE.Mesh(GEO.sphere, furMat);
+    skull.scale.set(0.21, 0.19, 0.2);
+    head.add(skull);
+
+    const muzzle = new THREE.Mesh(GEO.sphereLow, creamMat);
+    muzzle.scale.set(0.11, 0.08, 0.09);
+    muzzle.position.set(0, -0.04, 0.16);
+    head.add(muzzle);
+
+    const nose = new THREE.Mesh(GEO.sphereLow, pinkMat);
+    nose.scale.set(0.04, 0.03, 0.035);
+    nose.position.set(0, -0.01, 0.23);
+    head.add(nose);
+
+    for (const side of [-1, 1]) {
+      const ear = new THREE.Mesh(GEO.cone, furMat);
+      ear.scale.set(0.08, 0.16, 0.07);
+      ear.position.set(side * 0.12, 0.19, -0.01);
+      ear.rotation.z = side * -0.22;
+      head.add(ear);
+
+      const eye = new THREE.Mesh(GEO.sphereLow, eyeMat);
+      eye.scale.set(0.04, 0.045, 0.03);
+      eye.position.set(side * 0.085, 0.03, 0.17);
+      head.add(eye);
+    }
+
+    // Expressive tall curved tail
+    const tail = new THREE.Group();
+    tail.position.set(0, 0.44, -0.34);
+    body.add(tail);
+    const tailSeg = new THREE.Mesh(GEO.capsule, furMat);
+    tailSeg.scale.set(0.09, 0.36, 0.09);
+    tailSeg.position.set(0, 0.22, -0.1);
+    tailSeg.rotation.x = -0.38;
+    tail.add(tailSeg);
+
+    parts.head = head;
+    parts.torso = torso;
+    parts.legs = legs;
+    parts.tail = tail;
+  } else if (type === 'rat') {
+    const base = makeBaseRing(0.32, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const furMat = toyMat(0x7c7682, 0.62, 0.02);
+    const pinkMat = toyMat(0xf4a4b4, 0.52, 0.02);
+    // Per-instance eye material so eyes ignite bright glowing RED when attacking!
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x1a1c22 });
+
+    const torso = new THREE.Mesh(GEO.sphere, furMat);
+    torso.scale.set(0.19, 0.16, 0.28);
+    torso.position.set(0, 0.2, -0.04);
+    body.add(torso);
+
+    // Team collar stripe
+    const collar = new THREE.Mesh(GEO.torus, teamMat);
+    collar.scale.set(0.13, 0.13, 0.15);
+    collar.position.set(0, 0.2, 0.14);
+    body.add(collar);
+
+    // Pointed rat head
+    const head = new THREE.Group();
+    head.position.set(0, 0.22, 0.24);
+    body.add(head);
+
+    const snout = new THREE.Mesh(GEO.cone, furMat);
+    snout.rotation.x = Math.PI / 2;
+    snout.scale.set(0.12, 0.26, 0.11);
+    snout.position.set(0, -0.01, 0.08);
+    head.add(snout);
+
+    const nose = new THREE.Mesh(GEO.sphereLow, pinkMat);
+    nose.scale.setScalar(0.038);
+    nose.position.set(0, -0.01, 0.21);
+    head.add(nose);
+
+    for (const side of [-1, 1]) {
+      const ear = new THREE.Mesh(GEO.sphereLow, pinkMat);
+      ear.scale.set(0.075, 0.085, 0.03);
+      ear.position.set(side * 0.1, 0.09, -0.04);
+      head.add(ear);
+
+      const eye = new THREE.Mesh(GEO.sphereLow, eyeMat);
+      eye.scale.setScalar(0.038);
+      eye.position.set(side * 0.068, 0.04, 0.08);
+      eye.userData.noShadow = true;
+      head.add(eye);
+    }
+
+    // Long curved pink tail
+    const tail = new THREE.Group();
+    tail.position.set(0, 0.16, -0.3);
+    body.add(tail);
+    const tailMesh = new THREE.Mesh(GEO.cyl, pinkMat);
+    tailMesh.rotation.x = Math.PI * 0.44;
+    tailMesh.scale.set(0.025, 0.42, 0.025);
+    tailMesh.position.set(0, 0.02, -0.18);
+    tail.add(tailMesh);
+
+    parts.head = head;
+    parts.tail = tail;
+    parts.eyeMat = eyeMat;
+  } else if (type === 'ape') {
+    const base = makeBaseRing(0.95, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const furMat = toyMat(0x36343d, 0.65, 0.02);
+    const silverMat = toyMat(0x9a9ea8, 0.62, 0.04);
+    const faceMat = toyMat(0x524c55, 0.55, 0.02);
+    const eyeMat = toyMat(0xffd24c, 0.25, 0.08);
+
+    // Stocky legs
+    const legL = new THREE.Mesh(GEO.capsule, furMat);
+    legL.scale.set(0.42, 0.48, 0.42);
+    legL.position.set(-0.34, 0.42, -0.12);
+    const legR = legL.clone();
+    legR.position.x = 0.34;
+    body.add(legL, legR);
+
+    // Huge barrel silverback torso
+    const torso = new THREE.Mesh(GEO.sphere, furMat);
+    torso.scale.set(0.76, 0.82, 0.68);
+    torso.position.set(0, 1.08, 0.06);
+    body.add(torso);
+
+    const silverBack = new THREE.Mesh(GEO.sphere, silverMat);
+    silverBack.scale.set(0.62, 0.58, 0.44);
+    silverBack.position.set(0, 1.24, -0.26);
+    body.add(silverBack);
+
+    // Expressive gorilla head + team headband
+    const head = new THREE.Group();
+    head.position.set(0, 1.82, 0.38);
+    body.add(head);
+
+    const skull = new THREE.Mesh(GEO.sphere, furMat);
+    skull.scale.set(0.36, 0.34, 0.36);
+    head.add(skull);
+
+    const jaw = new THREE.Mesh(GEO.sphereLow, faceMat);
+    jaw.scale.set(0.24, 0.18, 0.24);
+    jaw.position.set(0, -0.09, 0.22);
+    head.add(jaw);
+
+    const band = new THREE.Mesh(GEO.torus, teamMat);
+    band.rotation.x = Math.PI / 2;
+    band.scale.set(0.34, 0.34, 0.24);
+    band.position.set(0, 0.1, 0.02);
+    head.add(band);
+
+    for (const side of [-1, 1]) {
+      const eye = new THREE.Mesh(GEO.sphereLow, eyeMat);
+      eye.scale.setScalar(0.055);
+      eye.position.set(side * 0.12, 0.04, 0.32);
+      head.add(eye);
+    }
+
+    // Massive muscular knuckle-walking smash arms!
+    const arms = [];
+    for (const side of [-1, 1]) {
+      const armPivot = new THREE.Group();
+      armPivot.position.set(side * 0.78, 1.38, 0.16);
+      const upper = new THREE.Mesh(GEO.capsule, furMat);
+      upper.scale.set(0.42, 0.78, 0.42);
+      upper.position.set(0, -0.52, 0.12);
+      upper.rotation.x = -0.22;
+      const wrist = new THREE.Mesh(GEO.torus, teamMat);
+      wrist.rotation.x = Math.PI / 2;
+      wrist.scale.set(0.22, 0.22, 0.22);
+      wrist.position.set(0, -0.94, 0.22);
+      const fist = new THREE.Mesh(GEO.sphere, faceMat);
+      fist.scale.set(0.26, 0.24, 0.26);
+      fist.position.set(0, -1.1, 0.26);
+      armPivot.add(upper, wrist, fist);
+      body.add(armPivot);
+      arms.push(armPivot);
+    }
+
+    parts.head = head;
+    parts.legs = [legL, legR];
+    parts.arms = arms;
+  } else if (type === 'roman') {
+    const base = makeBaseRing(0.5, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const armorMat = toyMat(0xc8cdd6, 0.32, 0.48);
+    const goldMat = toyMat(0xe5b842, 0.28, 0.52);
+    const skinMat = toyMat(0xf0c29c, 0.54, 0.0);
+    const leatherMat = toyMat(0x7c492d, 0.72, 0.02);
+
+    const legL = new THREE.Mesh(GEO.capsule, skinMat);
+    legL.scale.set(0.22, 0.32, 0.22);
+    legL.position.set(-0.14, 0.3, 0);
+    const legR = legL.clone();
+    legR.position.x = 0.14;
+    body.add(legL, legR);
+
+    // Team tunic skirt + shiny lorica breastplate
+    const skirt = new THREE.Mesh(GEO.cyl, teamMat);
+    skirt.scale.set(0.27, 0.32, 0.24);
+    skirt.position.y = 0.55;
+    body.add(skirt);
+
+    const torso = new THREE.Mesh(GEO.capsule, armorMat);
+    torso.scale.set(0.5, 0.42, 0.38);
+    torso.position.y = 0.86;
+    body.add(torso);
+
+    // Helmet + Iconic Transverse Plume Crest!
+    const head = new THREE.Group();
+    head.position.set(0, 1.28, 0);
+    body.add(head);
+
+    const face = new THREE.Mesh(GEO.sphere, skinMat);
+    face.scale.set(0.2, 0.21, 0.2);
+    head.add(face);
+
+    const helm = new THREE.Mesh(GEO.sphere, armorMat);
+    helm.scale.set(0.24, 0.22, 0.24);
+    helm.position.y = 0.06;
+    head.add(helm);
+
+    const crest = new THREE.Mesh(GEO.box, teamMat);
+    crest.scale.set(0.08, 0.22, 0.44);
+    crest.position.set(0, 0.28, 0);
+    head.add(crest);
+
+    // Large Scutum Shield (rotates forward when Shield Wall locks!)
+    const shieldGroup = new THREE.Group();
+    shieldGroup.position.set(-0.32, 0.82, 0.26);
+    body.add(shieldGroup);
+
+    const shieldPlate = new THREE.Mesh(GEO.box, teamMat);
+    shieldPlate.scale.set(0.56, 0.86, 0.09);
+    const shieldRim = new THREE.Mesh(GEO.box, goldMat);
+    shieldRim.scale.set(0.6, 0.9, 0.05);
+    shieldRim.position.z = -0.01;
+    const shieldBoss = new THREE.Mesh(GEO.sphereLow, goldMat);
+    shieldBoss.scale.set(0.11, 0.11, 0.08);
+    shieldBoss.position.z = 0.06;
+    shieldGroup.add(shieldRim, shieldPlate, shieldBoss);
+
+    // Gladius Short Sword
+    const swordGroup = new THREE.Group();
+    swordGroup.position.set(0.32, 0.84, 0.16);
+    body.add(swordGroup);
+    const hilt = new THREE.Mesh(GEO.cyl, leatherMat);
+    hilt.rotation.x = Math.PI / 2;
+    hilt.scale.set(0.04, 0.18, 0.04);
+    const blade = new THREE.Mesh(GEO.box, armorMat);
+    blade.scale.set(0.06, 0.04, 0.56);
+    blade.position.z = 0.34;
+    swordGroup.add(hilt, blade);
+
+    parts.head = head;
+    parts.legs = [legL, legR];
+    parts.shield = shieldGroup;
+    parts.sword = swordGroup;
+  } else if (type === 'soldier') {
+    const base = makeBaseRing(0.46, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const uniformMat = toyMat(0x5f7350, 0.62, 0.02);
+    const vestMat = toyMat(0x3f4c36, 0.58, 0.04);
+    const skinMat = toyMat(0xf2c6a0, 0.52, 0.0);
+    const gunMat = toyMat(0x2c3038, 0.35, 0.35);
+    const bootMat = toyMat(0x3b312a, 0.7, 0.02);
+
+    const legL = new THREE.Mesh(GEO.capsule, uniformMat);
+    legL.scale.set(0.24, 0.34, 0.24);
+    legL.position.set(-0.14, 0.32, 0);
+    const legR = legL.clone();
+    legR.position.x = 0.14;
+    body.add(legL, legR);
+
+    for (const lx of [-0.14, 0.14]) {
+      const boot = new THREE.Mesh(GEO.sphereLow, bootMat);
+      boot.scale.set(0.13, 0.09, 0.17);
+      boot.position.set(lx, 0.11, 0.04);
+      body.add(boot);
+    }
+
+    const torso = new THREE.Mesh(GEO.capsule, uniformMat);
+    torso.scale.set(0.5, 0.45, 0.36);
+    torso.position.y = 0.78;
+    body.add(torso);
+
+    const vest = new THREE.Mesh(GEO.box, vestMat);
+    vest.scale.set(0.46, 0.38, 0.34);
+    vest.position.set(0, 0.8, 0.01);
+    body.add(vest);
+
+    const backpack = new THREE.Mesh(GEO.box, teamMat);
+    backpack.scale.set(0.32, 0.34, 0.18);
+    backpack.position.set(0, 0.82, -0.22);
+    body.add(backpack);
+
+    const head = new THREE.Group();
+    head.position.set(0, 1.24, 0);
+    body.add(head);
+
+    const face = new THREE.Mesh(GEO.sphere, skinMat);
+    face.scale.set(0.2, 0.21, 0.2);
+    head.add(face);
+
+    const helmet = new THREE.Mesh(GEO.sphere, uniformMat);
+    helmet.scale.set(0.24, 0.2, 0.25);
+    helmet.position.set(0, 0.07, -0.01);
+    head.add(helmet);
+
+    const band = new THREE.Mesh(GEO.torus, teamMat);
+    band.rotation.x = Math.PI / 2;
+    band.scale.set(0.23, 0.23, 0.2);
+    band.position.set(0, 0.04, 0);
+    head.add(band);
+
+    const weaponGroup = new THREE.Group();
+    weaponGroup.position.set(0.22, 0.84, 0.18);
+    body.add(weaponGroup);
+
+    const receiver = new THREE.Mesh(GEO.box, gunMat);
+    receiver.scale.set(0.09, 0.12, 0.44);
+    receiver.position.set(0, 0, 0.15);
+    weaponGroup.add(receiver);
+
+    const barrel = new THREE.Mesh(GEO.cyl, gunMat);
+    barrel.rotation.x = Math.PI / 2;
+    barrel.scale.set(0.032, 0.42, 0.032);
+    barrel.position.set(0, 0.02, 0.5);
+    weaponGroup.add(barrel);
+
+    const mag = new THREE.Mesh(GEO.box, gunMat);
+    mag.scale.set(0.06, 0.18, 0.08);
+    mag.position.set(0, -0.11, 0.22);
+    mag.rotation.x = 0.22;
+    weaponGroup.add(mag);
+
+    const stock = new THREE.Mesh(GEO.box, gunMat);
+    stock.scale.set(0.075, 0.12, 0.22);
+    stock.position.set(0, -0.02, -0.14);
+    weaponGroup.add(stock);
+
+    const muzzleFlash = new THREE.Mesh(GEO.sphereLow, new THREE.MeshBasicMaterial({ color: 0xffe46b }));
+    muzzleFlash.scale.set(0.14, 0.14, 0.22);
+    muzzleFlash.position.set(0, 0.02, 0.76);
+    muzzleFlash.visible = false;
+    muzzleFlash.userData.noShadow = true;
+    weaponGroup.add(muzzleFlash);
+
+    parts.head = head;
+    parts.legs = [legL, legR];
+    parts.weapon = weaponGroup;
+    parts.muzzleFlash = muzzleFlash;
+  } else if (type === 'flamethrower') {
+    const base = makeBaseRing(0.5, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const coatMat = toyMat(0x7a7254, 0.68, 0.02);
+    const helmMat = toyMat(0x4e5840, 0.55, 0.1);
+    const tankMat = toyMat(0xc93b2b, 0.34, 0.28);
+    const steelMat = toyMat(0x3a3f47, 0.38, 0.4);
+    const skinMat = toyMat(0xf0c29c, 0.54, 0.0);
+
+    const legL = new THREE.Mesh(GEO.capsule, coatMat);
+    legL.scale.set(0.24, 0.34, 0.24);
+    legL.position.set(-0.14, 0.32, 0);
+    const legR = legL.clone();
+    legR.position.x = 0.14;
+    body.add(legL, legR);
+
+    const torso = new THREE.Mesh(GEO.capsule, coatMat);
+    torso.scale.set(0.52, 0.46, 0.38);
+    torso.position.y = 0.8;
+    body.add(torso);
+
+    // Twin iconic pressurized fuel tanks on back!
+    for (const side of [-0.13, 0.13]) {
+      const tank = new THREE.Mesh(GEO.capsule, tankMat);
+      tank.scale.set(0.22, 0.42, 0.22);
+      tank.position.set(side, 0.88, -0.28);
+      body.add(tank);
+    }
+    const tankBand = new THREE.Mesh(GEO.box, teamMat);
+    tankBand.scale.set(0.46, 0.12, 0.24);
+    tankBand.position.set(0, 0.88, -0.28);
+    body.add(tankBand);
+
+    // WWII wide-brimmed helmet + gas-mask-like visor
+    const head = new THREE.Group();
+    head.position.set(0, 1.26, 0);
+    body.add(head);
+
+    const face = new THREE.Mesh(GEO.sphere, skinMat);
+    face.scale.set(0.2, 0.21, 0.2);
+    head.add(face);
+
+    const helm = new THREE.Mesh(GEO.sphere, helmMat);
+    helm.scale.set(0.27, 0.2, 0.28);
+    helm.position.set(0, 0.09, 0);
+    head.add(helm);
+
+    const brim = new THREE.Mesh(GEO.cyl, teamMat);
+    brim.scale.set(0.31, 0.04, 0.32);
+    brim.position.set(0, 0.05, 0);
+    head.add(brim);
+
+    // Flame wand + glowing pilot light
+    const weaponGroup = new THREE.Group();
+    weaponGroup.position.set(0.24, 0.82, 0.18);
+    body.add(weaponGroup);
+
+    const wand = new THREE.Mesh(GEO.cyl, steelMat);
+    wand.rotation.x = Math.PI / 2;
+    wand.scale.set(0.055, 0.78, 0.055);
+    wand.position.set(0, 0, 0.34);
+    weaponGroup.add(wand);
+
+    const nozzle = new THREE.Mesh(GEO.cyl, tankMat);
+    nozzle.rotation.x = Math.PI / 2;
+    nozzle.scale.set(0.075, 0.16, 0.075);
+    nozzle.position.set(0, 0, 0.74);
+    weaponGroup.add(nozzle);
+
+    const pilotFlame = new THREE.Mesh(GEO.sphereLow, new THREE.MeshBasicMaterial({ color: 0xff9b26 }));
+    pilotFlame.scale.set(0.09, 0.12, 0.09);
+    pilotFlame.position.set(0, 0.05, 0.86);
+    pilotFlame.userData.noShadow = true;
+    weaponGroup.add(pilotFlame);
+
+    parts.head = head;
+    parts.legs = [legL, legR];
+    parts.weapon = weaponGroup;
+    parts.pilotFlame = pilotFlame;
+  } else if (type === 'tank') {
+    const base = makeBaseRing(1.62, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const hullMat = toyMat(0x5c6e52, 0.45, 0.22);
+    const trackMat = toyMat(0x2c3036, 0.72, 0.1);
+    const wheelMat = toyMat(0x4b525c, 0.5, 0.25);
+
+    // Twin rounded track pods
+    for (const side of [-1, 1]) {
+      const track = new THREE.Mesh(GEO.box, trackMat);
+      track.scale.set(0.54, 0.62, 2.55);
+      track.position.set(side * 0.92, 0.38, 0);
+      body.add(track);
+
+      for (const wz of [-0.9, -0.3, 0.3, 0.9]) {
+        const wheel = new THREE.Mesh(GEO.cyl, wheelMat);
+        wheel.rotation.z = Math.PI / 2;
+        wheel.scale.set(0.24, 0.6, 0.24);
+        wheel.position.set(side * 0.92, 0.32, wz);
+        body.add(wheel);
+      }
+    }
+
+    // Chunky hull + team armor plates
+    const hull = new THREE.Mesh(GEO.box, hullMat);
+    hull.scale.set(1.62, 0.72, 2.28);
+    hull.position.set(0, 0.66, 0);
+    body.add(hull);
+
+    const glacis = new THREE.Mesh(GEO.box, teamMat);
+    glacis.scale.set(1.52, 0.22, 0.65);
+    glacis.position.set(0, 0.96, 0.78);
+    glacis.rotation.x = 0.28;
+    body.add(glacis);
+
+    // Independently Rotating Rounded Turret + Cannon Barrel!
+    const turret = new THREE.Group();
+    turret.position.set(0, 1.15, -0.05);
+    body.add(turret);
+
+    const turretDome = new THREE.Mesh(GEO.sphere, hullMat);
+    turretDome.scale.set(0.76, 0.48, 0.86);
+    turretDome.position.y = 0.22;
+    turret.add(turretDome);
+
+    const hatch = new THREE.Mesh(GEO.cyl, teamMat);
+    hatch.scale.set(0.32, 0.14, 0.32);
+    hatch.position.set(0, 0.66, -0.1);
+    turret.add(hatch);
+
+    const barrelGroup = new THREE.Group();
+    barrelGroup.position.set(0, 0.26, 0.62);
+    turret.add(barrelGroup);
+
+    const barrel = new THREE.Mesh(GEO.cyl, wheelMat);
+    barrel.rotation.x = Math.PI / 2;
+    barrel.scale.set(0.11, 1.65, 0.11);
+    barrel.position.z = 0.72;
+    barrelGroup.add(barrel);
+
+    const muzzleBrake = new THREE.Mesh(GEO.cyl, trackMat);
+    muzzleBrake.rotation.x = Math.PI / 2;
+    muzzleBrake.scale.set(0.16, 0.24, 0.16);
+    muzzleBrake.position.z = 1.54;
+    barrelGroup.add(muzzleBrake);
+
+    const muzzleFlash = new THREE.Mesh(GEO.sphereLow, new THREE.MeshBasicMaterial({ color: 0xffc847 }));
+    muzzleFlash.scale.set(0.45, 0.45, 0.62);
+    muzzleFlash.position.z = 1.82;
+    muzzleFlash.visible = false;
+    muzzleFlash.userData.noShadow = true;
+    barrelGroup.add(muzzleFlash);
+
+    parts.turret = turret;
+    parts.barrelGroup = barrelGroup;
+    parts.muzzleFlash = muzzleFlash;
+  } else if (type === 'unicorn') {
+    const base = makeBaseRing(0.76, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const coatMat = toyMat(0xfffaf6, 0.34, 0.04);
+    const hoofMat = toyMat(0xe8c78a, 0.4, 0.12);
+    const hornMat = toyMat(0xffd24c, 0.22, 0.38, { emissive: 0x442a00, emissiveIntensity: 0.25 });
+    const maneColors = [0xff5e7e, 0xffb347, 0xffee66, 0x6ce596, 0x6bc5ff, 0xc37bff];
+
+    const torso = new THREE.Mesh(GEO.capsule, coatMat);
+    torso.rotation.x = Math.PI / 2;
+    torso.scale.set(0.76, 0.85, 0.72);
+    torso.position.set(0, 0.86, 0);
+    body.add(torso);
+
+    const saddle = new THREE.Mesh(GEO.box, teamMat);
+    saddle.scale.set(0.8, 0.38, 0.56);
+    saddle.position.set(0, 0.96, -0.02);
+    body.add(saddle);
+
+    const legs = [];
+    for (const [lx, lz] of [[-0.24, 0.42], [0.24, 0.42], [-0.24, -0.42], [0.24, -0.42]]) {
+      const legGroup = new THREE.Group();
+      legGroup.position.set(lx, 0.68, lz);
+      const legMesh = new THREE.Mesh(GEO.cyl, coatMat);
+      legMesh.scale.set(0.11, 0.58, 0.11);
+      legMesh.position.y = -0.26;
+      const hoof = new THREE.Mesh(GEO.cyl, hoofMat);
+      hoof.scale.set(0.12, 0.12, 0.12);
+      hoof.position.y = -0.56;
+      legGroup.add(legMesh, hoof);
+      body.add(legGroup);
+      legs.push(legGroup);
+    }
+
+    const neckGroup = new THREE.Group();
+    neckGroup.position.set(0, 1.02, 0.56);
+    body.add(neckGroup);
+
+    const neck = new THREE.Mesh(GEO.capsule, coatMat);
+    neck.scale.set(0.4, 0.46, 0.4);
+    neck.position.set(0, 0.32, 0.14);
+    neck.rotation.x = 0.4;
+    neckGroup.add(neck);
+
+    const headMesh = new THREE.Mesh(GEO.sphere, coatMat);
+    headMesh.scale.set(0.24, 0.22, 0.36);
+    headMesh.position.set(0, 0.62, 0.35);
+    headMesh.rotation.x = 0.22;
+    neckGroup.add(headMesh);
+
+    for (const side of [-1, 1]) {
+      const ear = new THREE.Mesh(GEO.cone, coatMat);
+      ear.scale.set(0.07, 0.18, 0.07);
+      ear.position.set(side * 0.13, 0.82, 0.24);
+      ear.rotation.z = side * -0.25;
+      neckGroup.add(ear);
+    }
+
+    const horn = new THREE.Mesh(GEO.cone, hornMat);
+    horn.scale.set(0.085, 0.72, 0.085);
+    horn.position.set(0, 0.86, 0.62);
+    horn.rotation.x = 0.82;
+    neckGroup.add(horn);
+
+    maneColors.forEach((hex, idx) => {
+      const tuft = new THREE.Mesh(GEO.sphereLow, toyMat(hex, 0.42, 0.02));
+      tuft.scale.set(0.11, 0.12, 0.11);
+      tuft.position.set(0, 0.76 - idx * 0.11, 0.15 - idx * 0.06);
+      neckGroup.add(tuft);
+    });
+
+    const tailGroup = new THREE.Group();
+    tailGroup.position.set(0, 0.92, -0.72);
+    body.add(tailGroup);
+    maneColors.slice(0, 4).forEach((hex, idx) => {
+      const tuft = new THREE.Mesh(GEO.sphereLow, toyMat(hex, 0.42, 0.02));
+      tuft.scale.set(0.12, 0.14, 0.14);
+      tuft.position.set(0, -idx * 0.11, -0.08 - idx * 0.07);
+      tailGroup.add(tuft);
+    });
+
+    parts.head = neckGroup;
+    parts.legs = legs;
+    parts.tail = tailGroup;
+  } else if (type === 'zombie') {
+    const base = makeBaseRing(0.46, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const skinMat = toyMat(0x7fb86a, 0.64, 0.02);
+    const darkSkinMat = toyMat(0x639952, 0.66, 0.02);
+    const pantsMat = toyMat(0x474a57, 0.75, 0.0);
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0xeaff78 });
+
+    const legL = new THREE.Mesh(GEO.capsule, pantsMat);
+    legL.scale.set(0.24, 0.34, 0.24);
+    legL.position.set(-0.14, 0.3, 0);
+    const legR = legL.clone();
+    legR.position.x = 0.14;
+    body.add(legL, legR);
+
+    const torso = new THREE.Mesh(GEO.capsule, teamMat);
+    torso.scale.set(0.48, 0.46, 0.36);
+    torso.position.set(0, 0.76, 0.04);
+    torso.rotation.x = 0.22;
+    body.add(torso);
+
+    const head = new THREE.Group();
+    head.position.set(0, 1.18, 0.12);
+    head.rotation.z = 0.16;
+    body.add(head);
+
+    const skull = new THREE.Mesh(GEO.sphere, skinMat);
+    skull.scale.set(0.23, 0.24, 0.23);
+    head.add(skull);
+
+    for (const side of [-1, 1]) {
+      const eye = new THREE.Mesh(GEO.sphereLow, eyeMat);
+      eye.scale.set(0.045, 0.045, 0.045);
+      eye.position.set(side * 0.08, 0.03, 0.2);
+      eye.userData.noShadow = true;
+      head.add(eye);
+    }
+
+    const armL = new THREE.Mesh(GEO.capsule, darkSkinMat);
+    armL.scale.set(0.18, 0.38, 0.18);
+    armL.position.set(-0.27, 0.92, 0.3);
+    armL.rotation.x = Math.PI * 0.46;
+
+    const armR = armL.clone();
+    armR.position.x = 0.27;
+    armR.rotation.x = Math.PI * 0.42;
+    body.add(armL, armR);
+
+    parts.head = head;
+    parts.legs = [legL, legR];
+    parts.arms = [armL, armR];
+  } else if (type === 'trex') {
+    const base = makeBaseRing(1.52, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const bodyMat = toyMat(0x63984d, 0.5, 0.04);
+    const bellyMat = toyMat(0xd6c78d, 0.58, 0.02);
+    const ridgeMat = toyMat(0x416b35, 0.52, 0.04);
+    const toothMat = toyMat(0xffffff, 0.25, 0.05);
+    const eyeMat = toyMat(0xffd038, 0.2, 0.1);
+
+    const legL = new THREE.Group();
+    legL.position.set(-0.62, 1.35, -0.1);
+    const thighL = new THREE.Mesh(GEO.capsule, bodyMat);
+    thighL.scale.set(0.68, 0.72, 0.8);
+    thighL.position.y = -0.35;
+    const shinL = new THREE.Mesh(GEO.cyl, bodyMat);
+    shinL.scale.set(0.28, 0.75, 0.32);
+    shinL.position.set(0, -0.88, -0.08);
+    const footL = new THREE.Mesh(GEO.box, bodyMat);
+    footL.scale.set(0.68, 0.26, 0.92);
+    footL.position.set(0, -1.2, 0.18);
+    legL.add(thighL, shinL, footL);
+
+    const legR = legL.clone();
+    legR.position.x = 0.62;
+    body.add(legL, legR);
+
+    const torso = new THREE.Mesh(GEO.capsule, bodyMat);
+    torso.rotation.x = Math.PI * 0.34;
+    torso.scale.set(1.55, 1.65, 1.55);
+    torso.position.set(0, 1.85, 0.05);
+    body.add(torso);
+
+    const belly = new THREE.Mesh(GEO.sphere, bellyMat);
+    belly.scale.set(0.84, 0.98, 1.08);
+    belly.position.set(0, 1.6, 0.36);
+    body.add(belly);
+
+    const collar = new THREE.Mesh(GEO.torus, teamMat);
+    collar.scale.set(0.64, 0.64, 0.72);
+    collar.rotation.x = Math.PI * 0.42;
+    collar.position.set(0, 2.52, 0.56);
+    body.add(collar);
+
+    for (let i = 0; i < 4; i++) {
+      const ridge = new THREE.Mesh(GEO.sphereLow, ridgeMat);
+      ridge.scale.set(0.22, 0.24, 0.28);
+      ridge.position.set(0, 2.55 - i * 0.24, 0.35 - i * 0.52);
+      body.add(ridge);
+    }
+
+    for (const side of [-1, 1]) {
+      const arm = new THREE.Mesh(GEO.capsule, bodyMat);
+      arm.scale.set(0.22, 0.32, 0.22);
+      arm.position.set(side * 0.64, 1.88, 0.92);
+      arm.rotation.x = 0.85;
+      arm.rotation.z = side * -0.25;
+      body.add(arm);
+    }
+
+    const tail = new THREE.Group();
+    tail.position.set(0, 1.55, -0.95);
+    body.add(tail);
+    const tailSeg1 = new THREE.Mesh(GEO.cone, bodyMat);
+    tailSeg1.rotation.x = -Math.PI * 0.54;
+    tailSeg1.scale.set(0.66, 2.4, 0.66);
+    tailSeg1.position.set(0, 0.1, -1.1);
+    tail.add(tailSeg1);
+
+    const head = new THREE.Group();
+    head.position.set(0, 2.92, 0.96);
+    body.add(head);
+
+    const cranium = new THREE.Mesh(GEO.sphere, bodyMat);
+    cranium.scale.set(0.62, 0.52, 0.68);
+    cranium.position.set(0, 0.28, 0.14);
+    head.add(cranium);
+
+    const snout = new THREE.Mesh(GEO.capsule, bodyMat);
+    snout.rotation.x = Math.PI / 2;
+    snout.scale.set(0.86, 0.72, 0.78);
+    snout.position.set(0, 0.22, 0.72);
+    head.add(snout);
+
+    const pupilMat = toyMat(0x1b1e23, 0.2, 0.1);
+    for (const side of [-1, 1]) {
+      const eye = new THREE.Mesh(GEO.sphereLow, eyeMat);
+      eye.scale.set(0.15, 0.15, 0.15);
+      eye.position.set(side * 0.48, 0.46, 0.32);
+      head.add(eye);
+
+      const pupil = new THREE.Mesh(GEO.sphereLow, pupilMat);
+      pupil.scale.set(0.075, 0.085, 0.075);
+      pupil.position.set(side * 0.57, 0.46, 0.38);
+      head.add(pupil);
+
+      const nostril = new THREE.Mesh(GEO.sphereLow, ridgeMat);
+      nostril.scale.set(0.06, 0.05, 0.06);
+      nostril.position.set(side * 0.22, 0.38, 1.15);
+      head.add(nostril);
+    }
+
+    for (const side of [-1, 1]) {
+      for (const tz of [0.5, 0.78, 1.04]) {
+        const tooth = new THREE.Mesh(GEO.cone, toothMat);
+        tooth.scale.set(0.075, 0.2, 0.075);
+        tooth.rotation.x = Math.PI;
+        tooth.position.set(side * 0.32, -0.1, tz);
+        head.add(tooth);
+      }
+    }
+
+    const lowerJaw = new THREE.Group();
+    lowerJaw.position.set(0, -0.1, 0.04);
+    head.add(lowerJaw);
+
+    const jawMesh = new THREE.Mesh(GEO.capsule, bellyMat);
+    jawMesh.rotation.x = Math.PI / 2;
+    jawMesh.scale.set(0.7, 0.65, 0.4);
+    jawMesh.position.set(0, -0.08, 0.6);
+    lowerJaw.add(jawMesh);
+
+    parts.head = head;
+    parts.lowerJaw = lowerJaw;
+    parts.legs = [legL, legR];
+    parts.tail = tail;
+  } else if (type === 'cyclops') {
+    const base = makeBaseRing(1.42, teamId);
+    root.add(base);
+    parts.baseRing = base;
+
+    const skinMat = toyMat(0xd48e66, 0.56, 0.02);
+    const leatherMat = toyMat(0x6e4328, 0.74, 0.02);
+    const woodMat = toyMat(0x8a5b36, 0.78, 0.02);
+    const rockMat = toyMat(0x969188, 0.8, 0.04);
+    const whiteMat = toyMat(0xffffff, 0.2, 0.05);
+    const irisMat = toyMat(0xff9f2e, 0.2, 0.1);
+    const pupilMat = toyMat(0x18191e, 0.2, 0.1);
+
+    // Towering stout legs
+    const legL = new THREE.Group();
+    legL.position.set(-0.5, 1.15, 0);
+    const legLMesh = new THREE.Mesh(GEO.capsule, skinMat);
+    legLMesh.scale.set(0.66, 0.82, 0.66);
+    legLMesh.position.y = -0.5;
+    legL.add(legLMesh);
+    const legR = legL.clone();
+    legR.position.x = 0.5;
+    body.add(legL, legR);
+
+    // Massive barrel torso + team tunic & leather strap
+    const tunic = new THREE.Mesh(GEO.cyl, teamMat);
+    tunic.scale.set(0.95, 0.78, 0.86);
+    tunic.position.y = 1.25;
+    body.add(tunic);
+
+    const torso = new THREE.Mesh(GEO.sphere, skinMat);
+    torso.scale.set(1.06, 1.05, 0.88);
+    torso.position.y = 2.08;
+    body.add(torso);
+
+    const strap = new THREE.Mesh(GEO.torus, leatherMat);
+    strap.scale.set(0.98, 0.92, 0.45);
+    strap.rotation.z = 0.55;
+    strap.position.set(0, 2.05, 0.05);
+    body.add(strap);
+
+    // Giant Head with ONE Big Center Cyclops Eye!
+    const head = new THREE.Group();
+    head.position.set(0, 3.16, 0.14);
+    body.add(head);
+
+    const skull = new THREE.Mesh(GEO.sphere, skinMat);
+    skull.scale.set(0.54, 0.58, 0.54);
+    head.add(skull);
+
+    // Heavy brow ridge
+    const brow = new THREE.Mesh(GEO.box, skinMat);
+    brow.scale.set(0.62, 0.14, 0.24);
+    brow.position.set(0, 0.22, 0.42);
+    head.add(brow);
+
+    // Iconic Single Giant Eye
+    const sclera = new THREE.Mesh(GEO.sphere, whiteMat);
+    sclera.scale.set(0.24, 0.2, 0.16);
+    sclera.position.set(0, 0.05, 0.46);
+    head.add(sclera);
+
+    const iris = new THREE.Mesh(GEO.sphereLow, irisMat);
+    iris.scale.set(0.13, 0.13, 0.1);
+    iris.position.set(0, 0.05, 0.56);
+    head.add(iris);
+
+    const pupil = new THREE.Mesh(GEO.sphereLow, pupilMat);
+    pupil.scale.set(0.065, 0.065, 0.08);
+    pupil.position.set(0, 0.05, 0.61);
+    head.add(pupil);
+
+    // Right Arm: Colossal Tree-Trunk Club!
+    const clubArm = new THREE.Group();
+    clubArm.position.set(1.12, 2.48, 0.1);
+    body.add(clubArm);
+
+    const rArmMesh = new THREE.Mesh(GEO.capsule, skinMat);
+    rArmMesh.scale.set(0.5, 0.85, 0.5);
+    rArmMesh.position.set(0, -0.58, 0.12);
+    clubArm.add(rArmMesh);
+
+    const club = new THREE.Mesh(GEO.cyl, woodMat);
+    club.scale.set(0.28, 2.15, 0.28);
+    club.position.set(0.05, -0.82, 0.96);
+    club.rotation.x = Math.PI * 0.38;
+    clubArm.add(club);
+
+    // Left Arm: Boulder-Hurling Arm + Carried Boulder!
+    const throwArm = new THREE.Group();
+    throwArm.position.set(-1.12, 2.48, 0.1);
+    body.add(throwArm);
+
+    const lArmMesh = new THREE.Mesh(GEO.capsule, skinMat);
+    lArmMesh.scale.set(0.5, 0.85, 0.5);
+    lArmMesh.position.set(0, -0.58, 0.12);
+    throwArm.add(lArmMesh);
+
+    const handBoulder = new THREE.Mesh(GEO.sphereLow, rockMat);
+    handBoulder.scale.set(0.42, 0.36, 0.4);
+    handBoulder.position.set(-0.04, -1.12, 0.42);
+    throwArm.add(handBoulder);
+
+    parts.head = head;
+    parts.legs = [legL, legR];
+    parts.clubArm = clubArm;
+    parts.throwArm = throwArm;
+    parts.handBoulder = handBoulder;
+  }
+
+  // Green Zombie infection aura ring
+  const infectRing = new THREE.Mesh(
+    GEO.torus,
+    new THREE.MeshBasicMaterial({ color: 0x8dff42, transparent: true, opacity: 0.78 })
+  );
+  infectRing.rotation.x = Math.PI / 2;
+  const ringScale =
+    type === 'trex' ? 1.85 : type === 'cyclops' || type === 'tank' ? 1.65 :
+    type === 'ape' ? 1.05 : type === 'unicorn' ? 0.92 :
+    type === 'ant' || type === 'rat' ? 0.45 : 0.62;
+  infectRing.scale.set(ringScale, ringScale, ringScale);
+  infectRing.position.y = 0.24;
+  infectRing.visible = false;
+  infectRing.userData.noShadow = true;
+  root.add(infectRing);
+  parts.infectRing = infectRing;
+
+  // Floating toy-box panic exclamation badge (!) shown when overwhelmed & fleeing
+  const panicBadge = new THREE.Group();
+  const panicMat = new THREE.MeshBasicMaterial({ color: 0xffd23f });
+  const panicStem = new THREE.Mesh(GEO.capsule, panicMat);
+  panicStem.scale.set(0.11, 0.28, 0.11);
+  panicStem.position.y = 0.26;
+  panicStem.userData.noShadow = true;
+  const panicDot = new THREE.Mesh(GEO.sphereLow, panicMat);
+  panicDot.scale.setScalar(0.085);
+  panicDot.position.y = 0.0;
+  panicDot.userData.noShadow = true;
+  panicBadge.add(panicStem, panicDot);
+  const badgeY =
+    type === 'trex' ? 4.35 : type === 'cyclops' ? 4.15 :
+    type === 'ape' ? 2.65 : type === 'unicorn' ? 2.45 :
+    type === 'cat' ? 1.25 : type === 'ant' || type === 'rat' ? 0.92 : 1.95;
+  panicBadge.position.y = badgeY;
+  panicBadge.visible = false;
+  root.add(panicBadge);
+  parts.panicBadge = panicBadge;
+  parts.panicBaseY = badgeY;
+
+  // Animated 3D Flame Aura shown when a unit is caught on fire by a Flamethrower!
+  const fireAura = new THREE.Group();
+  const fScale =
+    type === 'trex' || type === 'cyclops' ? 1.8 :
+    type === 'tank' ? 1.55 :
+    type === 'ape' || type === 'unicorn' ? 1.1 :
+    type === 'ant' || type === 'rat' ? 0.55 : 0.82;
+  const fMatOuter = new THREE.MeshBasicMaterial({ color: 0xff5a1f, transparent: true, opacity: 0.78 });
+  const fMatMid = new THREE.MeshBasicMaterial({ color: 0xffa62b, transparent: true, opacity: 0.86 });
+  const fMatCore = new THREE.MeshBasicMaterial({ color: 0xfff078, transparent: true, opacity: 0.92 });
+
+  const flame1 = new THREE.Mesh(GEO.cone, fMatOuter);
+  flame1.scale.set(0.45 * fScale, 0.95 * fScale, 0.45 * fScale);
+  flame1.position.set(0, 0.55 * fScale, 0);
+  flame1.userData.noShadow = true;
+
+  const flame2 = new THREE.Mesh(GEO.cone, fMatMid);
+  flame2.scale.set(0.32 * fScale, 0.78 * fScale, 0.32 * fScale);
+  flame2.position.set(0.16 * fScale, 0.48 * fScale, 0.12 * fScale);
+  flame2.userData.noShadow = true;
+
+  const flame3 = new THREE.Mesh(GEO.cone, fMatCore);
+  flame3.scale.set(0.24 * fScale, 0.62 * fScale, 0.24 * fScale);
+  flame3.position.set(-0.14 * fScale, 0.44 * fScale, -0.08 * fScale);
+  flame3.userData.noShadow = true;
+
+  fireAura.add(flame1, flame2, flame3);
+  fireAura.position.y = type === 'tank' ? 0.8 : 0.22;
+  fireAura.visible = false;
+  root.add(fireAura);
+  parts.fireAura = fireAura;
+
+  enableShadows(root);
+  return { root, parts };
+}
+
+/**
+ * Creates a sculpted Toy-Box Ant Nest mound with dark tunnel entrance,
+ * tiny team flag, glowing halo ring, and a 3D destructible health bar.
+ */
+export function createAntNestModel(teamId) {
+  const team = TEAMS[teamId];
+  const root = new THREE.Group();
+
+  const dirtMat = toyMat(0x9b6b43, 0.88, 0.0);
+  const darkDirtMat = toyMat(0x7c5030, 0.9, 0.0);
+  const holeMat = toyMat(0x23160f, 0.95, 0.0);
+  const teamMat = toyMat(team.colorInt, 0.35, 0.06);
+
+  const mound = new THREE.Mesh(GEO.sphere, dirtMat);
+  mound.scale.set(1.55, 0.92, 1.55);
+  mound.position.y = 0.1;
+  root.add(mound);
+
+  const rim = new THREE.Mesh(GEO.torus, darkDirtMat);
+  rim.rotation.x = Math.PI / 2;
+  rim.scale.set(0.42, 0.42, 0.62);
+  rim.position.y = 0.92;
+  root.add(rim);
+
+  const hole = new THREE.Mesh(GEO.cyl, holeMat);
+  hole.scale.set(0.38, 0.2, 0.38);
+  hole.position.y = 0.88;
+  root.add(hole);
+
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + 0.3;
+    const clod = new THREE.Mesh(GEO.sphereLow, darkDirtMat);
+    clod.scale.set(0.28, 0.18, 0.24);
+    clod.position.set(Math.cos(a) * 1.45, 0.08, Math.sin(a) * 1.45);
+    root.add(clod);
+  }
+
+  const pole = new THREE.Mesh(GEO.cyl, toyMat(0xd9b382, 0.6));
+  pole.scale.set(0.04, 1.45, 0.04);
+  pole.position.set(0.75, 1.1, 0.2);
+  root.add(pole);
+
+  const flag = new THREE.Mesh(GEO.cone, teamMat);
+  flag.rotation.z = -Math.PI / 2;
+  flag.scale.set(0.22, 0.56, 0.06);
+  flag.position.set(1.03, 1.65, 0.2);
+  root.add(flag);
+
+  const halo = new THREE.Mesh(
+    GEO.torus,
+    new THREE.MeshBasicMaterial({ color: team.colorInt, transparent: true, opacity: 0.42 })
+  );
+  halo.rotation.x = Math.PI / 2;
+  halo.scale.set(1.75, 1.75, 0.5);
+  halo.position.y = 0.08;
+  halo.userData.noShadow = true;
+  root.add(halo);
+
+  const hpBarGroup = new THREE.Group();
+  hpBarGroup.position.set(0, 2.35, 0);
+  hpBarGroup.visible = false;
+
+  const hpBg = new THREE.Mesh(GEO.box, new THREE.MeshBasicMaterial({ color: 0x1b2029 }));
+  hpBg.scale.set(2.1, 0.22, 0.12);
+  hpBg.userData.noShadow = true;
+
+  const hpBarFill = new THREE.Mesh(GEO.box, new THREE.MeshBasicMaterial({ color: team.colorInt }));
+  hpBarFill.scale.set(1.98, 0.14, 0.15);
+  hpBarFill.userData.noShadow = true;
+
+  hpBarGroup.add(hpBg, hpBarFill);
+  root.add(hpBarGroup);
+
+  enableShadows(root);
+  return { root, mound, halo, hpBarGroup, hpBarFill };
+}

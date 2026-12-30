@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BIOME — Toy-Box Battle Sandbox</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="viewport">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- TOP BAR -->
+    <header class="top-bar">
+      <div class="brand-cluster">
+        <div class="brand-pill">
+          <span class="brand-dot"></span>
+          <span class="brand-title">BIOME</span>
+        </div>
+        <div class="biome-pill" title="More biomes (Desert, Tundra, Jungle) coming soon">
+          <span>🌿 Open Plains</span>
+          <span class="badge-mini">Sandbox</span>
+        </div>
+        <button id="btn-mute" class="icon-pill" title="Toggle Sound">🔊</button>
+      </div>
+
+      <!-- Setup Balance Pill (shown during planning) -->
+      <div id="setup-balance-hud" class="setup-balance-hud">
+        <div class="setup-side blue">
+          <span class="side-dot blue"></span>
+          <span class="side-name">Team A</span>
+          <span id="count-pill-a" class="count-chip blue">0</span>
+        </div>
+        <span class="setup-vs">VS</span>
+        <div class="setup-side red">
+          <span id="count-pill-b" class="count-chip red">0</span>
+          <span class="side-name">Team B</span>
+          <span class="side-dot red"></span>
+        </div>
+      </div>
+
+      <!-- Broadcast Scoreboard (shown during battle) -->
+      <div id="broadcast-hud" class="broadcast-hud hidden">
+        <div class="score-row">
+          <div class="score-team blue">
+            <span class="team-tag">TEAM A</span>
+            <span id="live-count-a" class="live-num">0</span>
+          </div>
+          <div class="tug-wrap">
+            <div class="tug-bar">
+              <div id="tug-fill-a" class="tug-fill blue" style="width: 50%"></div>
+            </div>
+            <div class="tug-meta">
+              <span id="battle-timer">00:00</span>
+              <span class="live-dot-badge"><span class="pulse-dot"></span><span id="director-status">Auto-Director</span></span>
+            </div>
+          </div>
+          <div class="score-team red">
+            <span id="live-count-b" class="live-num">0</span>
+            <span class="team-tag">TEAM B</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Presets Quick Loader -->
+      <div class="top-right-actions">
+        <div class="presets-wrap" id="presets-wrap">
+          <button id="btn-presets" class="pill-btn">✨ Presets ▾</button>
+          <div id="presets-menu" class="presets-menu hidden"></div>
+        </div>
+      </div>
+    </header>
+
+    <!-- TERRITORY HINT BANNER (Planning only) -->
+    <div id="territory-banner" class="territory-banner neutral">
+      <span id="territory-text">Draw on the <strong class="txt-blue">Left (Team A)</strong> or <strong class="txt-red">Right (Team B)</strong> to place armies — click &amp; drag to paint!</span>
+    </div>
+
+    <!-- BATTLE FEED TOASTS (Battle only) -->
+    <div id="battle-feed" class="battle-feed"></div>
+
+    <!-- PLANNING DOCK (Battle-Draw Brush & Unit Palette) -->
+    <section id="planning-dock" class="planning-dock">
+      <!-- Unit Mechanic Callout Strip -->
+      <div id="unit-info-strip" class="unit-info-strip">
+        <div class="info-main">
+          <span id="info-name" class="info-name">Ants</span>
+          <span id="info-role" class="info-role">Swarm • Colony</span>
+          <span id="info-desc" class="info-desc">Burrows a nest &amp; drags dead enemies home to hatch reinforcements.</span>
+        </div>
+        <div class="info-rps">
+          <span class="rps-good">▲ <span id="info-strong">Giants</span></span>
+          <span class="rps-bad">▼ <span id="info-weak">T-Rex AoE</span></span>
+        </div>
+      </div>
+
+      <div class="dock-surface">
+        <!-- Category Tabs + Unit Cards -->
+        <div class="dock-left">
+          <div class="cat-tabs" id="cat-tabs">
+            <button class="cat-tab active" data-cat="all">All (12)</button>
+            <button class="cat-tab" data-cat="animals">🐾 Animals (4)</button>
+            <button class="cat-tab" data-cat="army">⚔️ Army (4)</button>
+            <button class="cat-tab" data-cat="mythical">✨ Mythical (4)</button>
+          </div>
+          <div id="unit-palette" class="unit-palette"></div>
+        </div>
+
+        <div class="dock-divider"></div>
+
+        <!-- Brush Controls & Primary Action -->
+        <div class="dock-right">
+          <div class="brush-controls">
+            <div class="control-group">
+              <span class="ctrl-label">Tool</span>
+              <div class="seg-group">
+                <button id="tool-paint" class="seg-btn active" title="Draw units onto field">🖌️ Draw</button>
+                <button id="tool-erase" class="seg-btn" title="Erase units">🧹 Erase</button>
+              </div>
+            </div>
+
+            <div class="control-group">
+              <span class="ctrl-label">Brush</span>
+              <div class="seg-group" id="brush-size-group">
+                <button class="seg-btn" data-size="0">Single</button>
+                <button class="seg-btn active" data-size="1">Squad</button>
+                <button class="seg-btn" data-size="2">Swarm</button>
+              </div>
+            </div>
+
+            <div class="control-group compact">
+              <span class="ctrl-label">Field</span>
+              <div class="mini-actions">
+                <button id="btn-undo" class="mini-btn" title="Undo last stroke">↩</button>
+                <button id="btn-clear-all" class="mini-btn danger" title="Clear entire field">🗑️</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="primary-cta-wrap">
+            <div class="power-summary">
+              <span class="pow-a">Blue ⚡<strong id="power-a">0</strong></span>
+              <span class="pow-vs">vs</span>
+              <span class="pow-b">Red ⚡<strong id="power-b">0</strong></span>
+            </div>
+            <button id="btn-primary-cta" class="primary-cta battle">
+              ⚔️ START BATTLE
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BROADCAST CONTROL BAR (Battle only) -->
+    <section id="broadcast-bar" class="broadcast-bar hidden">
+      <div class="bar-group">
+        <span class="bar-label">Cam</span>
+        <div class="cam-pills" id="cam-pills">
+          <button class="cam-btn active" data-cam="auto">🎬 Auto</button>
+          <button class="cam-btn" data-cam="wide">🏔️ Wide</button>
+          <button class="cam-btn" data-cam="action">🔥 Action</button>
+          <button class="cam-btn" data-cam="hero">🦖 Hero</button>
+          <button class="cam-btn" data-cam="overhead">🗺️ Top</button>
+        </div>
+      </div>
+
+      <div class="bar-sep"></div>
+
+      <div class="bar-actions">
+        <button id="btn-rematch" class="bar-action-btn">↺ Replay</button>
+        <button id="btn-new-battle" class="bar-action-btn primary">✨ New Battle</button>
+      </div>
+    </section>
+
+    <!-- VICTORY OVERLAY -->
+    <div id="victory-overlay" class="victory-overlay hidden">
+      <div class="victory-card">
+        <div id="victory-badge" class="victory-badge blue">🏆 TEAM A WINS!</div>
+        <h2 id="victory-subtitle" class="victory-subtitle">Blue Team claimed the Open Plains</h2>
+        <div class="victory-stats">
+          <div class="vstat">
+            <span class="vstat-val" id="stat-duration">0:00</span>
+            <span class="vstat-lbl">Duration</span>
+          </div>
+          <div class="vstat">
+            <span class="vstat-val" id="stat-kills">0</span>
+            <span class="vstat-lbl">Total KOs</span>
+          </div>
+          <div class="vstat">
+            <span class="vstat-val" id="stat-ants">0</span>
+            <span class="vstat-lbl">🐜 Hatched</span>
+          </div>
+          <div class="vstat">
+            <span class="vstat-val" id="stat-zombies">0</span>
+            <span class="vstat-lbl">🧟 Infected</span>
+          </div>
+          <div class="vstat">
+            <span class="vstat-val" id="stat-rainbows">0</span>
+            <span class="vstat-lbl">🌈 Splashes</span>
+          </div>
+          <div class="vstat">
+            <span class="vstat-val" id="stat-routed">0</span>
+            <span class="vstat-lbl">😱 Fled</span>
+          </div>
+        </div>
+        <div class="victory-actions">
+          <button id="btn-victory-new" class="primary-cta red">✨ New Battle</button>
+          <button id="btn-victory-rematch" class="pill-btn large">↺ Watch Replay</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
