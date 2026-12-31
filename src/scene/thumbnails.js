@@ -65,7 +65,7 @@ export function generateUnitThumbnails(size = 200) {
       ant: 0.92,
       cat: 0.86,
       rat: 0.92,
-      ape: 0.42,
+      ape: 0.58,
       bush_baby: 0.48,
       elephant: 0.72,
       roman: 0.48,

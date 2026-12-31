@@ -275,78 +275,228 @@ export function createUnitModel(type, teamId) {
     parts.tail = tail;
     parts.eyeMat = eyeMat;
   } else if (type === 'ape') {
-    const base = makeBaseRing(0.95, teamId);
+    const base = makeBaseRing(0.98, teamId);
     root.add(base);
     parts.baseRing = base;
 
-    const furMat = toyMat(0x36343d, 0.65, 0.02);
-    const silverMat = toyMat(0x9a9ea8, 0.62, 0.04);
-    const faceMat = toyMat(0x524c55, 0.55, 0.02);
-    const eyeMat = toyMat(0xffd24c, 0.25, 0.08);
+    // Rich, readable Silverback Gorilla palette (warm dark espresso fur, iconic silverback saddle, leathery chest & face)
+    const furMat = toyMat(0x49413d, 0.72, 0.02);
+    const darkFurMat = toyMat(0x362f2c, 0.74, 0.02);
+    const silverMat = toyMat(0xb9c0c8, 0.66, 0.04);
+    const chestMat = toyMat(0x6e6058, 0.6, 0.03);
+    const skinMat = toyMat(0x5c4f49, 0.56, 0.03);
+    const nostrilMat = toyMat(0x231d1b, 0.5, 0.02);
+    const whiteMat = toyMat(0xf4f0e8, 0.25, 0.04);
+    const pupilMat = toyMat(0x1b1512, 0.15, 0.08);
+    const toothMat = toyMat(0xf5efe0, 0.3, 0.04);
 
-    // Stocky legs
-    const legL = new THREE.Mesh(GEO.capsule, furMat);
-    legL.scale.set(0.42, 0.48, 0.42);
-    legL.position.set(-0.34, 0.42, -0.12);
-    const legR = legL.clone();
-    legR.position.x = 0.34;
-    body.add(legL, legR);
-
-    // Huge barrel silverback torso
-    const torso = new THREE.Mesh(GEO.sphere, furMat);
-    torso.scale.set(0.76, 0.82, 0.68);
-    torso.position.set(0, 1.08, 0.06);
-    body.add(torso);
-
-    const silverBack = new THREE.Mesh(GEO.sphere, silverMat);
-    silverBack.scale.set(0.62, 0.58, 0.44);
-    silverBack.position.set(0, 1.24, -0.26);
-    body.add(silverBack);
-
-    // Expressive gorilla head
-    const head = new THREE.Group();
-    head.position.set(0, 1.82, 0.38);
-    body.add(head);
-
-    const skull = new THREE.Mesh(GEO.sphere, furMat);
-    skull.scale.set(0.36, 0.34, 0.36);
-    head.add(skull);
-
-    const jaw = new THREE.Mesh(GEO.sphereLow, faceMat);
-    jaw.scale.set(0.24, 0.18, 0.24);
-    jaw.position.set(0, -0.09, 0.22);
-    head.add(jaw);
-
+    // Muscular crouched gorilla hind legs + splayed primate feet
+    const legs = [];
     for (const side of [-1, 1]) {
-      const eye = new THREE.Mesh(GEO.sphereLow, eyeMat);
-      eye.scale.setScalar(0.055);
-      eye.position.set(side * 0.12, 0.04, 0.32);
-      head.add(eye);
+      const legPivot = new THREE.Group();
+      legPivot.position.set(side * 0.36, 0.62, -0.22);
+
+      const thigh = new THREE.Mesh(GEO.capsule, furMat);
+      thigh.scale.set(0.38, 0.42, 0.4);
+      thigh.position.set(0, -0.18, 0.05);
+      thigh.rotation.x = 0.26;
+      legPivot.add(thigh);
+
+      const calf = new THREE.Mesh(GEO.capsule, darkFurMat);
+      calf.scale.set(0.3, 0.34, 0.32);
+      calf.position.set(0, -0.44, -0.02);
+      calf.rotation.x = -0.16;
+      legPivot.add(calf);
+
+      const foot = new THREE.Mesh(GEO.sphereLow, skinMat);
+      foot.scale.set(0.22, 0.11, 0.32);
+      foot.position.set(side * 0.02, -0.56, 0.12);
+      legPivot.add(foot);
+
+      // Opposable big toe pad on inside of foot
+      const toe = new THREE.Mesh(GEO.sphereLow, skinMat);
+      toe.scale.set(0.08, 0.07, 0.12);
+      toe.position.set(-side * 0.14, -0.56, 0.14);
+      legPivot.add(toe);
+
+      body.add(legPivot);
+      legs.push(legPivot);
     }
 
-    // Massive muscular knuckle-walking smash arms!
+    // Hunched V-tapered muscular gorilla torso (narrower hips, huge broad shoulders & sculpted chest)
+    const pelvis = new THREE.Mesh(GEO.sphere, darkFurMat);
+    pelvis.scale.set(0.56, 0.44, 0.52);
+    pelvis.position.set(0, 0.72, -0.18);
+    body.add(pelvis);
+
+    const upperTorso = new THREE.Mesh(GEO.sphere, furMat);
+    upperTorso.scale.set(0.74, 0.66, 0.64);
+    upperTorso.position.set(0, 1.24, 0.05);
+    upperTorso.rotation.x = 0.24;
+    body.add(upperTorso);
+
+    // Broad muscular traps / nape hump
+    const traps = new THREE.Mesh(GEO.sphere, furMat);
+    traps.scale.set(0.58, 0.36, 0.46);
+    traps.position.set(0, 1.66, 0.04);
+    body.add(traps);
+
+    // Iconic pale Silverback saddle wrapping across the broad shoulders and down the spine!
+    const silverSaddle = new THREE.Mesh(GEO.sphere, silverMat);
+    silverSaddle.scale.set(0.68, 0.56, 0.48);
+    silverSaddle.position.set(0, 1.32, -0.2);
+    silverSaddle.rotation.x = 0.32;
+    body.add(silverSaddle);
+
+    const silverLower = new THREE.Mesh(GEO.sphereLow, silverMat);
+    silverLower.scale.set(0.52, 0.34, 0.32);
+    silverLower.position.set(0, 0.92, -0.34);
+    body.add(silverLower);
+
+    // Bare leathery muscular pectoral plates & strong gorilla belly (breaks up front silhouette!)
+    for (const side of [-1, 1]) {
+      const pec = new THREE.Mesh(GEO.sphereLow, chestMat);
+      pec.scale.set(0.32, 0.27, 0.22);
+      pec.position.set(side * 0.26, 1.36, 0.46);
+      pec.rotation.y = side * 0.22;
+      body.add(pec);
+    }
+
+    const abs = new THREE.Mesh(GEO.sphereLow, chestMat);
+    abs.scale.set(0.42, 0.34, 0.24);
+    abs.position.set(0, 0.96, 0.38);
+    body.add(abs);
+
+    // Sculpted Silverback Gorilla Head (sagittal crest, heavy brow ridge, realistic eyes, wide nostrils, strong jaw!)
+    const head = new THREE.Group();
+    head.position.set(0, 1.78, 0.44);
+    body.add(head);
+
+    // Main cranium + distinctive tall silverback sagittal crest
+    const skull = new THREE.Mesh(GEO.sphere, furMat);
+    skull.scale.set(0.35, 0.34, 0.36);
+    head.add(skull);
+
+    const crest = new THREE.Mesh(GEO.sphereLow, darkFurMat);
+    crest.scale.set(0.24, 0.22, 0.28);
+    crest.position.set(0, 0.22, -0.05);
+    head.add(crest);
+
+    // Rounded primate ears tucked cleanly on the sides of the skull
+    for (const side of [-1, 1]) {
+      const ear = new THREE.Mesh(GEO.sphereLow, skinMat);
+      ear.scale.set(0.08, 0.11, 0.06);
+      ear.position.set(side * 0.34, 0.04, -0.02);
+      head.add(ear);
+    }
+
+    // Heavy overhanging gorilla brow ridge
+    const brow = new THREE.Mesh(GEO.capsule, darkFurMat);
+    brow.rotation.z = Math.PI / 2;
+    brow.scale.set(0.11, 0.36, 0.12);
+    brow.position.set(0, 0.12, 0.27);
+    head.add(brow);
+
+    // Recessed expressive gorilla face mask
+    const facePlate = new THREE.Mesh(GEO.sphereLow, skinMat);
+    facePlate.scale.set(0.26, 0.22, 0.16);
+    facePlate.position.set(0, -0.01, 0.25);
+    head.add(facePlate);
+
+    // Realistic dark eyes with white sclera & bright catchlight tucked beneath the brow
+    for (const side of [-1, 1]) {
+      const eyeWhite = new THREE.Mesh(GEO.sphereLow, whiteMat);
+      eyeWhite.scale.set(0.052, 0.042, 0.032);
+      eyeWhite.position.set(side * 0.11, 0.045, 0.33);
+      head.add(eyeWhite);
+
+      const pupil = new THREE.Mesh(GEO.sphereLow, pupilMat);
+      pupil.scale.setScalar(0.028);
+      pupil.position.set(side * 0.11, 0.045, 0.355);
+      pupil.userData.noShadow = true;
+      head.add(pupil);
+    }
+
+    // Wide flat gorilla nose bridge + twin dark nostrils
+    const nose = new THREE.Mesh(GEO.sphereLow, skinMat);
+    nose.scale.set(0.14, 0.09, 0.1);
+    nose.position.set(0, -0.03, 0.37);
+    head.add(nose);
+
+    for (const side of [-1, 1]) {
+      const nostril = new THREE.Mesh(GEO.sphereLow, nostrilMat);
+      nostril.scale.set(0.034, 0.026, 0.024);
+      nostril.position.set(side * 0.055, -0.045, 0.44);
+      nostril.userData.noShadow = true;
+      head.add(nostril);
+    }
+
+    // Strong protruding lower jaw + fierce furrowed mouth with subtle fangs
+    const muzzle = new THREE.Mesh(GEO.sphereLow, chestMat);
+    muzzle.scale.set(0.24, 0.15, 0.2);
+    muzzle.position.set(0, -0.14, 0.29);
+    head.add(muzzle);
+
+    const mouthLine = new THREE.Mesh(GEO.box, nostrilMat);
+    mouthLine.scale.set(0.24, 0.042, 0.06);
+    mouthLine.position.set(0, -0.14, 0.44);
+    head.add(mouthLine);
+
+    for (const side of [-1, 1]) {
+      const fang = new THREE.Mesh(GEO.cone, toothMat);
+      fang.rotation.x = Math.PI;
+      fang.scale.set(0.024, 0.052, 0.024);
+      fang.position.set(side * 0.075, -0.145, 0.46);
+      fang.userData.noShadow = true;
+      head.add(fang);
+    }
+
+    // Massive muscular articulated knuckle-walking gorilla arms!
     const arms = [];
     for (const side of [-1, 1]) {
       const armPivot = new THREE.Group();
-      armPivot.position.set(side * 0.78, 1.38, 0.16);
+      armPivot.position.set(side * 0.78, 1.44, 0.16);
+
+      // Huge bulging shoulder deltoid
+      const shoulder = new THREE.Mesh(GEO.sphere, furMat);
+      shoulder.scale.set(0.34, 0.32, 0.32);
+      shoulder.position.set(-side * 0.04, 0.02, 0);
+      armPivot.add(shoulder);
+
+      // Thick furred upper bicep angled slightly outward
       const upper = new THREE.Mesh(GEO.capsule, furMat);
-      upper.scale.set(0.42, 0.78, 0.42);
-      upper.position.set(0, -0.52, 0.12);
-      upper.rotation.x = -0.22;
-      const wrist = new THREE.Mesh(GEO.torus, teamMat);
-      wrist.rotation.x = Math.PI / 2;
-      wrist.scale.set(0.22, 0.22, 0.22);
-      wrist.position.set(0, -0.94, 0.22);
-      const fist = new THREE.Mesh(GEO.sphere, faceMat);
-      fist.scale.set(0.26, 0.24, 0.26);
-      fist.position.set(0, -1.1, 0.26);
-      armPivot.add(upper, wrist, fist);
+      upper.scale.set(0.36, 0.56, 0.36);
+      upper.position.set(side * 0.08, -0.34, 0.06);
+      upper.rotation.z = side * 0.16;
+      upper.rotation.x = -0.14;
+      armPivot.add(upper);
+
+      // Heavy muscular forearm angled forward to knuckle-walk
+      const forearm = new THREE.Mesh(GEO.capsule, darkFurMat);
+      forearm.scale.set(0.34, 0.58, 0.34);
+      forearm.position.set(side * 0.12, -0.82, 0.24);
+      forearm.rotation.x = -0.36;
+      forearm.rotation.z = -side * 0.08;
+      armPivot.add(forearm);
+
+      // Broad leathery gorilla knuckle-fist + distinct thumb
+      const fist = new THREE.Mesh(GEO.sphere, skinMat);
+      fist.scale.set(0.24, 0.21, 0.27);
+      fist.position.set(side * 0.1, -1.18, 0.38);
+      armPivot.add(fist);
+
+      const thumb = new THREE.Mesh(GEO.capsule, skinMat);
+      thumb.scale.set(0.085, 0.14, 0.085);
+      thumb.position.set(-side * 0.08, -1.16, 0.44);
+      thumb.rotation.z = side * 0.65;
+      armPivot.add(thumb);
+
       body.add(armPivot);
       arms.push(armPivot);
     }
 
     parts.head = head;
-    parts.legs = [legL, legR];
+    parts.legs = legs;
     parts.arms = arms;
   } else if (type === 'bush_baby') {
     const base = makeBaseRing(0.38, teamId);
