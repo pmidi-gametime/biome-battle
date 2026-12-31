@@ -10,11 +10,11 @@ export class MusicManager {
     this.tracks = {
       menu: {
         audio: this._createAudio('./assets/audio/menu_modern_situations.mp3'),
-        targetVolume: 0.24,
+        targetVolume: 0.15,
       },
       battle: {
         audio: this._createAudio('./assets/audio/battle_bustin_loose.mp3'),
-        targetVolume: 0.155,
+        targetVolume: 0.098,
       },
     };
 

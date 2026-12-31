@@ -39,6 +39,7 @@ export class SoundSynth {
     this.whiteNoise = null;
     this.brownNoise = null;
     this.muted = false;
+    this.battleSfxEnabled = false; // Battle SFX silenced for now; setup placement SFX ('paint') stays active
     this.lastPlayed = {};
   }
 
@@ -124,6 +125,7 @@ export class SoundSynth {
 
   canPlay(tag, minGapMs = 60) {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return false;
+    if (!this.battleSfxEnabled && tag !== 'paint') return false;
     if (!this.bus) this._setupMasterBus();
     const now = performance.now();
     if (this.lastPlayed[tag] && now - this.lastPlayed[tag] < minGapMs) return false;
@@ -780,7 +782,7 @@ export class SoundSynth {
 
   // Warm harmonized victory fanfare (C5 - E5 - G5 - C6 with soft brass/chime body)
   playVictoryFanfare() {
-    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    if (!this.battleSfxEnabled || this.muted || !this.ctx || this.ctx.state !== 'running') return;
     if (!this.bus) this._setupMasterBus();
     const t = this.ctx.currentTime;
     const melody = [523.25, 659.25, 783.99, 1046.5];

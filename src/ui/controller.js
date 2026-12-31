@@ -45,7 +45,6 @@ export class UIController {
     this.selectedTerrain = 'wall';
     this.category = 'all';
     this.tool = 'paint'; // 'paint' | 'erase'
-    this.muted = false;
     this.musicEnabled = true;
 
     this.el = {
@@ -53,7 +52,6 @@ export class UIController {
       introScreen: document.getElementById('intro-screen'),
       btnIntroPlay: document.getElementById('btn-intro-play'),
       canvas: document.getElementById('game-canvas'),
-      btnMute: document.getElementById('btn-mute'),
       btnMusic: document.getElementById('btn-music'),
       setupBalanceHud: document.getElementById('setup-balance-hud'),
       setupToolbar: document.getElementById('setup-toolbar'),
@@ -287,13 +285,6 @@ export class UIController {
         if (this.cb.onStartFromIntro) this.cb.onStartFromIntro();
       });
     }
-
-    this.el.btnMute.addEventListener('click', () => {
-      this.muted = !this.muted;
-      this.el.btnMute.textContent = this.muted ? '🔇' : '🔊';
-      this.el.btnMute.classList.toggle('is-off', this.muted);
-      this.cb.onToggleMute(this.muted);
-    });
 
     if (this.el.btnMusic) {
       this.el.btnMusic.addEventListener('click', () => {
