@@ -437,11 +437,27 @@ export class BattleEngine {
       rangedThreatZ: cz,
       moveVx: 0,
       moveVz: 0,
-      // Universal anti-stuck progress watchdog
+      // Universal anti-stuck progress watchdog + temporary phase-release failsafe
       stuckTimer: 0,
       stuckAnchorX: cx,
       stuckAnchorZ: cz,
       unstuckTimer: 0,
+      stuckPhaseCount: 0,
+      phaseReleaseTimer: 0,
+      // AI Murderbot short jetpack flight
+      jetpackTimer: 0,
+      jetpackCooldown: type === 'terminator' ? (1.4 + Math.random() * 1.8) : 99,
+      jetpackFlightY: 0,
+      // Elephant 2s stampede charge (10s real / 4.0s sim recharge) & tusk head-swings
+      elephantChargeTimer: 0,
+      elephantChargeCooldown: type === 'elephant' ? (0.8 + Math.random() * 0.6) : 99,
+      elephantChargeDirX: teamId === 'A' ? 1 : -1,
+      elephantChargeDirZ: 0,
+      elephantChargeHitIds: type === 'elephant' ? new Set() : null,
+      elephantSwingSide: 1,
+      // Airborne launch physics (when hurled into the sky by an Elephant stampede!)
+      airY: 0,
+      airVy: 0,
     };
 
     this.units.push(unit);
@@ -795,8 +811,26 @@ export class BattleEngine {
         const prevZ = u.prevZ !== undefined ? u.prevZ : u.z;
         u.x = THREE.MathUtils.clamp(u.x + u.vx * dt, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
         u.z = THREE.MathUtils.clamp(u.z + u.vz * dt, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
-        // Hard post-velocity boundary for impassable Lakes AND solid Stone Walls (prevents knockback/crowd tunneling!)
-        if (this.nav.hasLakes || this.nav.hasWalls) {
+
+        // Parabolic airborne launch arc (units hurled skyward by Elephant stampede charges!)
+        if (u.airY > 0 || u.airVy > 0) {
+          u.airVy -= 24.0 * dt;
+          u.airY += u.airVy * dt;
+          if (u.airY <= 0) {
+            u.airY = 0;
+            u.airVy = 0;
+            this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.15, u.z, 0xd9c293, 3);
+          }
+          if (u.isInstanced) u.yOffset = u.airY;
+        } else if (u.isInstanced && u.yOffset > 0) {
+          u.yOffset = 0;
+        }
+
+        // Hard post-velocity boundary for impassable Lakes AND solid Stone Walls
+        // (skipped while Murderbot is jetpack-flying over them or during temporary stuck failsafe release!)
+        const isFlying = u.jetpackFlightY > 0.75;
+        const isPhaseReleased = u.phaseReleaseTimer > 0;
+        if (!isFlying && (this.nav.hasLakes || (this.nav.hasWalls && !isPhaseReleased))) {
           const checkSolid = (list, extraPad) => {
             for (let si = 0; si < list.length; si++) {
               const obs = list[si];
@@ -824,7 +858,7 @@ export class BattleEngine {
             }
           };
           if (this.nav.hasLakes) checkSolid(this.nav.lakes, 0.08);
-          if (this.nav.hasWalls) checkSolid(this.nav.walls, 0.04);
+          if (this.nav.hasWalls && !isPhaseReleased) checkSolid(this.nav.walls, 0.04);
         }
         // Track actual ground velocity for hitscan evasion & realistic projectile leading
         const invDt = 1 / Math.max(0.004, dt);
@@ -1270,22 +1304,32 @@ export class BattleEngine {
     }
   }
 
+  isSmallUnit(u) {
+    return u.type === 'ant' || u.type === 'rat' || u.type === 'bush_baby' || u.type === 'cat';
+  }
+
   /**
-   * Computes terrain speed modifier (Mud = sticky bog slow + breaks Unicorn charge).
-   * Note: Lakes are a hard impassable boundary enforced by navigation & applyTerrainObstacles!
+   * Computes terrain speed modifier (Mud = sticky bog slow + breaks Unicorn charge;
+   * Large units brushing past sparse Trees slow down slightly while small units pass effortlessly).
    */
   getTerrainMoveMultiplier(u, dt) {
-    if (this.terrain.length === 0) return 1.0;
+    if (this.terrain.length === 0 || u.jetpackFlightY > 0.6) return 1.0;
     let inMud = false;
+    let inTreeBrush = false;
+    const isSmall = this.isSmallUnit(u);
 
     for (let i = 0; i < this.terrain.length; i++) {
       const t = this.terrain[i];
-      if (!t.alive || t.type !== 'mud') continue;
-      const dx = u.x - t.x;
-      const dz = u.z - t.z;
-      if (dx * dx + dz * dz <= t.radius * t.radius) {
-        inMud = true;
-        break;
+      if (!t.alive) continue;
+      if (t.type === 'mud') {
+        const dx = u.x - t.x;
+        const dz = u.z - t.z;
+        if (dx * dx + dz * dz <= t.radius * t.radius) inMud = true;
+      } else if (!isSmall && t.type === 'tree') {
+        const dx = u.x - t.x;
+        const dz = u.z - t.z;
+        const brushR = t.radius + u.def.radius * 0.5;
+        if (dx * dx + dz * dz <= brushR * brushR) inTreeBrush = true;
       }
     }
 
@@ -1308,6 +1352,7 @@ export class BattleEngine {
       }
       return u.type === 'tank' ? 0.52 : 0.45;
     }
+    if (inTreeBrush) return 0.72;
     return 1.0;
   }
 
@@ -1341,13 +1386,18 @@ export class BattleEngine {
 
   /**
    * Hard non-penetration boundary for impassable Lakes, Stone Walls, Trees, Forts & Outposts.
+   * - Small units (Ants, Rats, Bush Babies, Cats) pass straight through Trees effortlessly!
+   * - Larger units collide against Tree trunks (0.62u) so sparse trees are passable while thick clusters block them!
+   * - Flying Murderbots (jetpack) & Phase-Released unstuck units temporarily glide cleanly free of pinch traps!
    */
   applyTerrainObstacles(alive, dt) {
     if (this.terrain.length === 0) return;
     for (let tIdx = 0; tIdx < this.terrain.length; tIdx++) {
       const obs = this.terrain[tIdx];
       if (!obs.alive || obs.type === 'mud') continue;
-      const searchR = obs.radius + 2.3;
+      const isTree = obs.type === 'tree';
+      const effObsRadius = isTree ? 0.62 : obs.radius;
+      const searchR = effObsRadius + 2.3;
       const isEdgeBlocker = obs.type === 'wall' || obs.type === 'lake';
       const nearNorth = isEdgeBlocker && obs.z <= -ARENA.HALF_D + 2.8;
       const nearSouth = isEdgeBlocker && obs.z >= ARENA.HALF_D - 2.8;
@@ -1356,9 +1406,16 @@ export class BattleEngine {
 
       this.forEachNearby(obs.x, obs.z, searchR, (u) => {
         if (u.garrisonOutpostId) return;
+        // Flying Murderbots soar cleanly over terrain obstacles!
+        if (u.jetpackFlightY > 0.75) return;
+        // Small agile creatures pass right through Trees easily!
+        if (isTree && this.isSmallUnit(u)) return;
+        // Temporary Stuck Failsafe Release: lets wedged units slip free of Outpost/Wall/Tree/Fort pinches (Lakes remain hard!)
+        if (u.phaseReleaseTimer > 0 && obs.type !== 'lake') return;
+
         const dx = u.x - obs.x;
         const dz = u.z - obs.z;
-        const minDist = u.def.radius + obs.radius + (obs.type === 'lake' ? 0.08 : 0);
+        const minDist = u.def.radius + effObsRadius + (obs.type === 'lake' ? 0.08 : 0);
 
         // Hard edge-gap seal: prevent units from squeezing between an edge-touching Wall/Lake and the arena rim!
         if ((nearNorth && u.z < obs.z) || (nearSouth && u.z > obs.z)) {
@@ -1391,7 +1448,7 @@ export class BattleEngine {
           const tz = nx;
           const dot = fx * tx + fz * tz;
           const dirSign = Math.abs(dot) > 0.08 ? Math.sign(dot) : (u.id % 2 === 0 ? 1 : -1);
-          const slide = u.def.speed * 0.42 * dt;
+          const slide = u.def.speed * 0.48 * dt;
           u.x += tx * dirSign * slide;
           u.z += tz * dirSign * slide;
         }
@@ -1411,12 +1468,18 @@ export class BattleEngine {
     let mx = nx;
     let mz = nz;
 
-    // 0. Unstuck Bypass Mode: if the anti-stuck watchdog tripped, ignore Fort/Outpost/weave side-forces
-    //    and glide cleanly around blocking obstacles directly toward the flow field!
+    // 0. Stuck Failsafe / Unstuck Bypass Mode: ignore Fort/Outpost/weave side-forces and glide cleanly free!
+    const isSmall = this.isSmallUnit(u);
+    if (u.phaseReleaseTimer > 0) {
+      // Phase-released units head directly toward open path around Lakes toward target!
+      const flow = this.nav.sampleFlow(u.team, u.x, u.z, true);
+      if (flow) return flow;
+      return this.nav.getPointSteer(u.x, u.z, target.x, target.z, true);
+    }
     if (u.unstuckTimer > 0) {
       const flow = this.nav.sampleFlow(u.team, u.x, u.z, !reachable);
       if (flow) return flow;
-      return this.nav.getPointSteer(u.x, u.z, target.x, target.z);
+      return this.nav.getPointSteer(u.x, u.z, target.x, target.z, isSmall);
     }
 
     const attackingThisOutpost = outpostThreat && targetIsStruct && target.id === outpostThreat.outpost.id;
@@ -1454,19 +1517,23 @@ export class BattleEngine {
     if (this.nav.hasTerrain) {
       const avoidHazards = dist > 3.2;
       // When inside an enemy Outpost's 2x kill-zone, force tactical flow-field/flank routing instead of naive straight-line march!
-      const straightClear = !outpostThreat && this.nav.hasClearPath(u.x, u.z, target.x, target.z, avoidHazards);
+      const straightClear = !outpostThreat && this.nav.hasClearPath(u.x, u.z, target.x, target.z, avoidHazards, isSmall);
       if (!straightClear) {
         const flow = this.nav.sampleFlow(u.team, u.x, u.z, !reachable);
-        if (flow) {
+        if (flow && !isSmall) {
           mx = flow.x;
           mz = flow.z;
+        } else if (isSmall) {
+          const steer = this.nav.getPointSteer(u.x, u.z, target.x, target.z, true);
+          mx = steer.x;
+          mz = steer.z;
         } else if (outpostThreat) {
           const sideSign = u.id % 2 === 0 ? 1 : -1;
           const flank = this.nav.getOutpostFlankDir(u.team, u.x, u.z, target.x, target.z, outpostThreat, sideSign);
           mx = flank.x;
           mz = flank.z;
         } else {
-          const steer = this.nav.getPointSteer(u.x, u.z, target.x, target.z);
+          const steer = this.nav.getPointSteer(u.x, u.z, target.x, target.z, false);
           mx = steer.x;
           mz = steer.z;
         }
@@ -2352,6 +2419,51 @@ export class BattleEngine {
     u.underRangedFireTimer = Math.max(0, (u.underRangedFireTimer || 0) - dt);
     u.outpostCooldown = Math.max(0, (u.outpostCooldown || 0) - dt);
     u.unstuckTimer = Math.max(0, (u.unstuckTimer || 0) - dt);
+    const wasPhaseReleased = u.phaseReleaseTimer > 0;
+    u.phaseReleaseTimer = Math.max(0, (u.phaseReleaseTimer || 0) - dt);
+    if (wasPhaseReleased && u.phaseReleaseTimer <= 0 && !u.garrisonOutpostId && u.jetpackFlightY <= 0.5) {
+      // Gently ensure unit finishes phase-release cleanly on open dry ground!
+      const safe = this.pushPointOutOfSolidTerrain(u.x, u.z, u.def.radius);
+      u.x = safe.x;
+      u.z = safe.z;
+    }
+    if (u.type === 'terminator') {
+      u.jetpackCooldown = Math.max(0, (u.jetpackCooldown || 0) - dt);
+      if (u.jetpackTimer > 0) {
+        u.jetpackTimer = Math.max(0, u.jetpackTimer - dt);
+        u.jetpackFlightY = THREE.MathUtils.lerp(u.jetpackFlightY || 0, 3.6, Math.min(1, dt * 6.5));
+        if (Math.random() < dt * 16) {
+          const jy = getTerrainHeight(u.x, u.z) + u.jetpackFlightY + 0.55;
+          this.effects.spawnParticle(
+            u.x - Math.sin(u.facing) * 0.32 + (Math.random() - 0.5) * 0.24,
+            jy,
+            u.z - Math.cos(u.facing) * 0.32 + (Math.random() - 0.5) * 0.24,
+            (Math.random() - 0.5) * 0.9,
+            -3.2,
+            (Math.random() - 0.5) * 0.9,
+            Math.random() > 0.4 ? 0x38d9ff : 0xffb830,
+            0.13,
+            0.35,
+            0,
+            false
+          );
+        }
+      } else if (u.jetpackFlightY > 0) {
+        u.jetpackFlightY = Math.max(0, u.jetpackFlightY - dt * 5.2);
+        if (u.jetpackFlightY <= 0.02) {
+          u.jetpackFlightY = 0;
+          // Ensure clean dry landing if Murderbot flew over a Lake or Stone Wall!
+          const safe = this.pushPointOutOfSolidTerrain(u.x, u.z, u.def.radius);
+          u.x = safe.x;
+          u.z = safe.z;
+          this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.2, u.z, 0xd9c293, 5);
+        }
+      }
+      if (!u.garrisonOutpostId) u.yOffset = u.jetpackFlightY;
+    }
+    if (u.type === 'elephant') {
+      u.elephantChargeCooldown = Math.max(0, (u.elephantChargeCooldown || 0) - dt);
+    }
 
     // Keep garrisoned ranged units anchored on their Outpost sniper deck (unless tower collapsed)
     let garrisonOutpost = null;
@@ -2868,28 +2980,39 @@ export class BattleEngine {
     const rangeMult = garrisonOutpost ? (garrisonOutpost.def.rangeMult || 2.0) : 1.0;
     const effectiveRange = u.def.attackRange * rangeMult + targetRadius * 0.85;
 
-    // Universal Anti-Stuck Progress Watchdog: if a ground unit needs to close distance (dist > effectiveRange)
-    // and fails to move >= 1.25u from its anchor over 1.5s sim-time, activate Unstuck Bypass Mode!
-    if (!garrisonOutpost && dist > effectiveRange * 0.96) {
-      if (Math.hypot(u.x - u.stuckAnchorX, u.z - u.stuckAnchorZ) >= 1.25) {
+    // 2-Stage Universal Anti-Stuck Failsafe:
+    //  - Stage 1 (1.2s stalled): Unstuck Bypass steering (+18% speed, direct flow field)
+    //  - Stage 2 (still stalled): Temporary Phase-Release (1.75s) freeing unit from Outpost/Tree/Wall/Fort/crowd pinch traps!
+    if (!garrisonOutpost && dist > effectiveRange * 0.96 && u.jetpackFlightY <= 0.5) {
+      if (Math.hypot(u.x - u.stuckAnchorX, u.z - u.stuckAnchorZ) >= 1.2) {
         u.stuckAnchorX = u.x;
         u.stuckAnchorZ = u.z;
         u.stuckTimer = 0;
+        u.stuckPhaseCount = 0;
       } else {
         u.stuckTimer += dt;
-        if (u.stuckTimer >= 1.5) {
-          u.unstuckTimer = 1.65;
+        if (u.stuckTimer >= 1.2) {
           u.stuckTimer = 0;
           u.stuckAnchorX = u.x;
           u.stuckAnchorZ = u.z;
+          u.stuckPhaseCount = (u.stuckPhaseCount || 0) + 1;
+          if (u.stuckPhaseCount >= 2) {
+            u.phaseReleaseTimer = 1.75;
+            u.unstuckTimer = 1.75;
+            u.stuckPhaseCount = 0;
+          } else {
+            u.unstuckTimer = 1.5;
+          }
         }
       }
     } else {
       u.stuckTimer = 0;
+      u.stuckPhaseCount = 0;
       u.stuckAnchorX = u.x;
       u.stuckAnchorZ = u.z;
     }
-    if (u.unstuckTimer > 0) stepDt *= 1.18;
+    if (u.phaseReleaseTimer > 0) stepDt *= 1.28;
+    else if (u.unstuckTimer > 0) stepDt *= 1.18;
 
     // Helper: face move direction when marching, or face target when firing/engaging
     const faceDir = (ang) => {
@@ -3054,12 +3177,27 @@ export class BattleEngine {
       return;
     }
 
-    // --- RELENTLESS CYBERNETIC JUGGERNAUT: AI MURDERBOT (2x Plasma Range in Outpost!) ---
+    // --- RELENTLESS CYBERNETIC JUGGERNAUT: AI MURDERBOT (2x Plasma Range in Outpost + Short Jetpack Flight!) ---
     if (u.type === 'terminator') {
+      const isAirborne = u.jetpackFlightY > 0.6;
       const meleeDist = u.def.meleeRange + targetRadius * 0.85;
-      const wallBlocking = !garrisonOutpost && this.nav.hasWalls ? this.findWallBlockingShot(u.x, u.z, target.x, target.z) : null;
+      const wallBlocking =
+        !garrisonOutpost && !isAirborne && this.nav.hasWalls ? this.findWallBlockingShot(u.x, u.z, target.x, target.z) : null;
 
-      if (!garrisonOutpost && !wallBlocking && dist <= meleeDist) {
+      // Ignite short Jetpack Flight (~3.4s real / 1.35s sim, 5.5s sim cooldown) to soar over walls/lakes/crowds!
+      if (
+        !garrisonOutpost &&
+        u.jetpackTimer <= 0 &&
+        u.jetpackCooldown <= 0 &&
+        (wallBlocking || wallSealed || dist > 6.5 || (dist < 3.0 && u.hp < u.maxHp * 0.65))
+      ) {
+        u.jetpackTimer = 1.35;
+        u.jetpackCooldown = 5.4 + Math.random() * 1.4;
+        this.effects.spawnRingPulse(u.x, u.z, 0x38d9ff, 1.9);
+        this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.35, u.z, 0x38d9ff, 6);
+      }
+
+      if (!garrisonOutpost && !isAirborne && !wallBlocking && dist <= meleeDist) {
         faceDir(targetAngle);
         if (u.attackTimer <= 0) {
           u.attackTimer = u.def.attackCooldown;
@@ -3070,6 +3208,27 @@ export class BattleEngine {
             const mult = u.def.multipliers[target.type] || 1;
             this.damageUnit(target, u.def.meleeDamage * mult, u, nx, nz, u.def.knockback * 1.6, { isExplosive: true });
           }
+        }
+        return;
+      }
+
+      if (isAirborne) {
+        // Soar fast directly over obstacles & ground crowds while firing down with plasma (exposed & vulnerable in sky!)
+        const flySpeed = u.def.speed * 1.68;
+        const desiredFlyDist = 7.5;
+        if (dist > desiredFlyDist) {
+          u.x += nx * flySpeed * dt;
+          u.z += nz * flySpeed * dt;
+        } else {
+          // Strafe overhead around target while raining down plasma!
+          const side = u.id % 2 === 0 ? 1 : -1;
+          u.x += (-nz * side * 0.78 + nx * 0.22) * flySpeed * dt;
+          u.z += (nx * side * 0.78 + nz * 0.22) * flySpeed * dt;
+        }
+        faceDir(targetAngle);
+        if (dist <= effectiveRange * 1.15 && u.attackTimer <= 0) {
+          this.fireTerminatorPlasma(u, target, targetIsNest, targetIsOutpost);
+          this.hotspots.push({ x: (u.x + target.x) * 0.5, z: (u.z + target.z) * 0.5, weight: 2.5 });
         }
         return;
       }
@@ -3311,6 +3470,107 @@ export class BattleEngine {
       return;
     }
 
+    // --- WAR ELEPHANT: 2-SECOND STAMPEDE CHARGE (HURLS ALL UNITS FLYING!) + 10-SECOND RECHARGE TUSK HEAD-SWINGS ---
+    if (u.type === 'elephant') {
+      // Trigger explosive 2-second stampede charge (~0.95s sim = ~2.3s real; 4.0s sim = 10s real recharge!)
+      if (
+        u.elephantChargeTimer <= 0 &&
+        u.elephantChargeCooldown <= 0 &&
+        !wallSealed &&
+        dist >= 2.8 &&
+        dist <= 20.0
+      ) {
+        u.elephantChargeTimer = 0.95;
+        u.elephantChargeCooldown = 4.0;
+        u.elephantChargeDirX = advance.x;
+        u.elephantChargeDirZ = advance.z;
+        if (u.elephantChargeHitIds) u.elephantChargeHitIds.clear();
+        u.chargeMomentum = 1.0;
+        this.effects.sound.playTrumpet();
+        this.effects.spawnStompWave(u.x, u.z, 3.2);
+        this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} Elephant Stampede!`, 3.25, u.id);
+      }
+
+      if (u.elephantChargeTimer > 0) {
+        u.elephantChargeTimer = Math.max(0, u.elephantChargeTimer - dt);
+        // Gently track target direction while barrelling straight ahead at 2.95x stampede speed!
+        const blend = Math.min(1, dt * 1.6);
+        const cx = u.elephantChargeDirX * (1 - blend) + advance.x * blend;
+        const cz = u.elephantChargeDirZ * (1 - blend) + advance.z * blend;
+        const cLen = Math.hypot(cx, cz) || 1;
+        u.elephantChargeDirX = cx / cLen;
+        u.elephantChargeDirZ = cz / cLen;
+
+        const chargeSpeed = u.def.speed * 2.95 * terrainMult;
+        u.x += u.elephantChargeDirX * chargeSpeed * dt;
+        u.z += u.elephantChargeDirZ * chargeSpeed * dt;
+        faceDir(Math.atan2(u.elephantChargeDirX, u.elephantChargeDirZ));
+        u.walkPhase += dt * (chargeSpeed * 2.4);
+        u.chargeMomentum = 1.0;
+
+        u.stepTimer -= dt;
+        if (u.stepTimer <= 0) {
+          u.stepTimer = 0.16;
+          this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.18, u.z, 0xd9c293, 5);
+          this.cameraShake = Math.min(1, this.cameraShake + 0.14);
+        }
+
+        // HURL EVERY UNIT IN THE ELEPHANT'S PATH SKYWARD & FLYING!
+        const pathR = u.def.radius + 2.1;
+        this.forEachNearby(u.x + u.elephantChargeDirX * 0.9, u.z + u.elephantChargeDirZ * 0.9, pathR, (e) => {
+          if (e.id === u.id || e.team === u.team || e.garrisonOutpostId || !e.alive) return;
+          if (u.elephantChargeHitIds && u.elephantChargeHitIds.has(e.id)) return;
+          if (u.elephantChargeHitIds) u.elephantChargeHitIds.add(e.id);
+
+          const edx = e.x - u.x;
+          const edz = e.z - u.z;
+          const ed = Math.hypot(edx, edz) || 0.01;
+          // Fling forward & outward to clear a dramatic lane through the enemy army!
+          const sideSign = (u.elephantChargeDirX * edz - u.elephantChargeDirZ * edx) >= 0 ? 1 : -1;
+          const fx = u.elephantChargeDirX * 0.65 - u.elephantChargeDirZ * sideSign * 0.75;
+          const fz = u.elephantChargeDirZ * 0.65 + u.elephantChargeDirX * sideSign * 0.75;
+          const fLen = Math.hypot(fx, fz) || 1;
+          const fnx = fx / fLen;
+          const fnz = fz / fLen;
+
+          const mult = u.def.multipliers[e.type] || 1;
+          this.damageUnit(e, u.def.chargeDamage * mult, u, fnx, fnz, 0, { isExplosive: true });
+
+          // Launch EVERY unit flying violently through the air (even heavy troops & titans get knocked back!)
+          if (e.alive) {
+            const tossScale = e.def.corpseMass >= 6 ? 0.55 : e.def.corpseMass >= 3 ? 0.85 : 1.15;
+            e.vx += fnx * 20.0 * tossScale;
+            e.vz += fnz * 20.0 * tossScale;
+            e.airVy = Math.max(e.airVy || 0, 9.8 * tossScale);
+            e.airY = Math.max(e.airY || 0, 0.2);
+          }
+          this.effects.spawnHitPuff(e.x, getTerrainHeight(e.x, e.z) + 0.8, e.z, 0xffe7b3, 6);
+        });
+
+        // Smash straight through Stone Walls, Trees, Enemy Outposts & Ant Hills along the charge path!
+        for (let i = this.terrain.length - 1; i >= 0; i--) {
+          const t = this.terrain[i];
+          if (!t.alive || (t.type !== 'wall' && t.type !== 'tree' && t.type !== 'outpost')) continue;
+          if (t.type === 'outpost' && t.owner === u.team) continue;
+          if (Math.hypot(t.x - u.x, t.z - u.z) <= u.def.radius + t.radius + 0.85) {
+            this.damageTerrain(t, u.def.chargeDamage * 1.45 * dt * 3.0, false);
+          }
+        }
+        for (const n of enemyNests) {
+          if (n.alive && Math.hypot(n.x - u.x, n.z - u.z) <= u.def.radius + n.radius + 0.85) {
+            this.damageNest(n, u.def.chargeDamage * 1.2 * dt * 3.0, u);
+          }
+        }
+        this.hotspots.push({ x: u.x, z: u.z, weight: 3.6 });
+
+        if (u.elephantChargeTimer <= 0) {
+          u.chargeMomentum = 0;
+        }
+        return;
+      }
+      u.chargeMomentum = 0;
+    }
+
     // --- MELEE UNITS (Ant, Cat, Rat, Ape, Bush Baby, Elephant, Roman, Unicorn, Zombie, T-Rex) ---
     // If completely walled off with no gap around the Stone Wall, actively smash the blocking wall!
     if (wallSealed && this.nav.hasWalls) {
@@ -3328,12 +3588,13 @@ export class BattleEngine {
       }
     }
 
+    const targetHighAirborne = !targetIsStruct && (target.jetpackFlightY || 0) > 1.3 && u.def.height < 2.2;
     const wallBlocksMelee =
       !targetIsOutpost &&
       this.nav.hasWalls &&
       dist <= effectiveRange + 0.5 &&
       this.nav.hasWallBetween(u.x, u.z, target.x, target.z);
-    if (dist > effectiveRange || wallBlocksMelee) {
+    if (dist > effectiveRange || wallBlocksMelee || targetHighAirborne) {
       let moveSpeed = u.def.speed * terrainMult;
       if (u.type === 'unicorn') {
         u.chargeMomentum = Math.min(1, u.chargeMomentum + dt * 0.75);
@@ -3354,12 +3615,10 @@ export class BattleEngine {
           );
         }
       } else if (u.type === 'elephant') {
-        // Thundering Elephant Charge momentum!
-        u.chargeMomentum = Math.min(1, u.chargeMomentum + dt * 0.55);
-        moveSpeed *= 1 + u.chargeMomentum * 0.4;
+        // Marching between charges while tusks recharge for next 2s stampede
         u.stepTimer -= dt;
         if (u.stepTimer <= 0) {
-          u.stepTimer = 0.48;
+          u.stepTimer = 0.52;
           this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.14, u.z, 0xd9c293, 3);
         }
       } else if (u.type === 'cat' && u.corneredFuryTimer > 0) {
@@ -3637,8 +3896,9 @@ export class BattleEngine {
     const sz = u.z + Math.cos(u.facing) * 0.88;
     const sy = getTerrainHeight(u.x, u.z) + (u.yOffset || 0) + 1.02;
 
-    // Stone Walls block ground-level plasma fire (elevated Outposts shoot cleanly over walls!)
-    const blockingWall = !u.garrisonOutpostId ? this.findWallBlockingShot(sx, sz, target.x, target.z) : null;
+    // Stone Walls block ground-level plasma fire (elevated Outposts & airborne Jetpack Murderbots shoot cleanly over walls!)
+    const blockingWall =
+      !u.garrisonOutpostId && !(u.jetpackFlightY > 0.6) ? this.findWallBlockingShot(sx, sz, target.x, target.z) : null;
     if (blockingWall) {
       const wy = getTerrainHeight(blockingWall.x, blockingWall.z) + 0.9;
       this.effects.spawnPlasmaBeam(sx, sy, sz, blockingWall.x, wy, blockingWall.z);
@@ -3646,7 +3906,9 @@ export class BattleEngine {
       return;
     }
 
-    const ty = getTerrainHeight(target.x, target.z) + (isOutpost ? 2.1 : isNest ? 0.65 : target.def.height * 0.55);
+    const ty =
+      getTerrainHeight(target.x, target.z) +
+      (isOutpost ? 2.1 : isNest ? 0.65 : target.def.height * 0.55 + (target.yOffset || 0) + (target.airY || 0));
 
     if (isNest) {
       this.effects.spawnPlasmaBeam(sx, sy, sz, target.x, ty, target.z);
@@ -4203,7 +4465,9 @@ export class BattleEngine {
       return;
     }
 
-    const ty = getTerrainHeight(target.x, target.z) + (isOutpost ? 2.1 : isNest ? 0.65 : target.def.height * 0.55);
+    const ty =
+      getTerrainHeight(target.x, target.z) +
+      (isOutpost ? 2.1 : isNest ? 0.65 : target.def.height * 0.55 + (target.yOffset || 0) + (target.airY || 0));
 
     if (isNest) {
       this.effects.spawnTracer(sx, sy, sz, target.x, ty, target.z);
@@ -4322,13 +4586,12 @@ export class BattleEngine {
       return;
     }
 
-    // ELEPHANT THUNDERING TUSK CHARGE & TRUNK SWEEP AoE!
+    // ELEPHANT VIOLENT TUSK HEAD-SWING IMPALE (used between 10-second stampede charges!)
     if (u.type === 'elephant') {
-      const isCharge = u.chargeMomentum > 0.45;
-      const baseDmg = isCharge ? u.def.chargeDamage : u.def.damage;
-      this.effects.spawnStompWave(u.x + nx * 1.5, u.z + nz * 1.5, u.def.cleaveRadius);
-      if (isCharge) this.effects.sound.playTrumpet();
-      this.cameraShake = Math.min(1, this.cameraShake + (isCharge ? 0.45 : 0.25));
+      u.elephantSwingSide = -(u.elephantSwingSide || 1);
+      const baseDmg = u.def.damage;
+      this.effects.spawnStompWave(u.x + nx * 1.6, u.z + nz * 1.6, u.def.cleaveRadius * 0.9);
+      this.cameraShake = Math.min(1, this.cameraShake + 0.24);
 
       if (targetIsNest) {
         this.damageNest(target, baseDmg * 1.25, u);
@@ -4341,7 +4604,15 @@ export class BattleEngine {
         const d = Math.hypot(dx, dz) || 0.01;
         if (d <= u.def.cleaveRadius + e.def.radius) {
           const mult = u.def.multipliers[e.type] || 1;
-          this.damageUnit(e, baseDmg * mult, u, dx / d, dz / d, u.def.knockback, { isExplosive: true });
+          // Impale & toss victim sideways/upward with sweeping ivory tusks!
+          const tx = dx / d - (dz / d) * u.elephantSwingSide * 0.45;
+          const tz = dz / d + (dx / d) * u.elephantSwingSide * 0.45;
+          const tLen = Math.hypot(tx, tz) || 1;
+          this.damageUnit(e, baseDmg * mult, u, tx / tLen, tz / tLen, u.def.knockback * 0.95, { isExplosive: true });
+          if (e.alive && e.def.corpseMass < 6) {
+            e.airVy = Math.max(e.airVy || 0, 5.2);
+            e.airY = Math.max(e.airY || 0, 0.15);
+          }
         }
       }
       for (let i = this.terrain.length - 1; i >= 0; i--) {
@@ -4352,8 +4623,7 @@ export class BattleEngine {
           this.damageTerrain(t, baseDmg * 1.15, false);
         }
       }
-      this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} Elephant Tusk Charge!`, 2.8, u.id);
-      u.chargeMomentum = 0;
+      this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} Elephant Tusk Impale!`, 2.6, u.id);
       return;
     }
 
@@ -4466,9 +4736,18 @@ export class BattleEngine {
       }
     }
 
+    // AI Murderbot is MORE VULNERABLE while exposed in mid-air during Jetpack flight (+55% damage & loses armor!)
+    const airborneMurderbot = target.type === 'terminator' && target.jetpackFlightY > 0.6;
+    if (airborneMurderbot) {
+      dmg *= 1.55;
+      if (Math.random() < 0.55) {
+        this.effects.spawnHitPuff(target.x, getTerrainHeight(target.x, target.z) + target.jetpackFlightY + 1.0, target.z, 0x38d9ff, 4);
+      }
+    }
+
     // Heavy Tank Armor: resists bullets, swords, claws, horns & zombie bites (65% reduction),
-    // but does NOT protect against small swarmers crawling inside (Ants/Rats), Flamethrowers/Fire, or heavy giants/explosives!
-    if (target.def.armored && !opts.isFire && !opts.isExplosive) {
+    // but does NOT protect against small swarmers crawling inside (Ants/Rats), Flamethrowers/Fire, heavy giants/explosives, or airborne Murderbots!
+    if (target.def.armored && !airborneMurderbot && !opts.isFire && !opts.isExplosive) {
       const bypassArmor =
         attacker &&
         (attacker.type === 'ant' ||
@@ -4678,6 +4957,12 @@ export class BattleEngine {
       this.recordDrama(u.x, u.z, 'Fallen Elephant!', 3.85);
     }
 
+    u.jetpackTimer = 0;
+    u.jetpackFlightY = 0;
+    u.airY = 0;
+    u.airVy = 0;
+    u.yOffset = 0;
+
     const mesh = u.model ? u.model.root : null;
     if (u.model) {
       if (u.model.parts.baseRing) u.model.parts.baseRing.visible = false;
@@ -4685,6 +4970,7 @@ export class BattleEngine {
       if (u.model.parts.hpBarGroup) u.model.parts.hpBarGroup.visible = false;
       if (u.model.parts.fireAura) u.model.parts.fireAura.visible = false;
       if (u.model.parts.muzzleFlash) u.model.parts.muzzleFlash.visible = false;
+      if (u.model.parts.jetpackFlames) u.model.parts.jetpackFlames.visible = false;
       if (u.model.parts.infectRing) u.model.parts.infectRing.visible = Boolean(zombieTeam);
     }
 
@@ -4944,10 +5230,10 @@ export class BattleEngine {
     // O(N) spatial-grid separation: checks only immediate neighboring cells (scales smoothly to 600+ units!)
     for (let i = 0; i < alive.length; i++) {
       const a = alive[i];
-      if (a.garrisonOutpostId) continue;
+      if (a.garrisonOutpostId || a.phaseReleaseTimer > 0 || a.jetpackFlightY > 0.75) continue;
       const searchR = a.def.radius + 1.85;
       this.forEachNearby(a.x, a.z, searchR, (b) => {
-        if (b.id <= a.id || b.garrisonOutpostId) return;
+        if (b.id <= a.id || b.garrisonOutpostId || b.phaseReleaseTimer > 0 || b.jetpackFlightY > 0.75) return;
         const dx = b.x - a.x;
         const dz = b.z - a.z;
         const minDist = (a.def.radius + b.def.radius) * 0.92;
@@ -4987,10 +5273,13 @@ export class BattleEngine {
   animateUnitModel(u, dt) {
     const root = u.model.root;
     const parts = u.model.parts;
-    const baseY = getTerrainHeight(u.x, u.z) + (u.yOffset || 0);
+    const baseY = getTerrainHeight(u.x, u.z) + (u.yOffset || 0) + (u.airY || 0);
 
     // Joyful celebratory victory dance for all surviving units after battle ends!
     if (this.finished && u.alive && u.team === this.winner) {
+      if (parts.jetpackFlames) {
+        for (const fl of parts.jetpackFlames) fl.visible = false;
+      }
       this.animateVictoryDance(u, baseY, dt);
       this.syncUnitHpBar(u);
       return;
@@ -5003,7 +5292,7 @@ export class BattleEngine {
       u.type === 'trex' || u.type === 'cyclops' || u.type === 'ape' || u.type === 'elephant' ? 0.14 :
       u.type === 'unicorn' || u.type === 'cat' ? 0.16 : 0.09;
     const panicBoost = u.fleeTimer > 0 ? 1.45 : u.evadeTimer > 0 ? 1.28 : 1.0;
-    const hop = Math.abs(Math.sin(u.walkPhase)) * hopAmp * panicBoost;
+    const hop = u.jetpackFlightY > 0.3 || u.airY > 0.05 ? 0 : Math.abs(Math.sin(u.walkPhase)) * hopAmp * panicBoost;
 
     root.position.set(u.x, baseY + hop, u.z);
     root.rotation.y = u.facing;
@@ -5013,10 +5302,11 @@ export class BattleEngine {
       u.evadeTimer > 0 && u.type !== 'tank'
         ? (u.evadeTilt || 1) * 0.26 * Math.min(1, u.evadeTimer * 2.4)
         : 0;
+    const airTumble = u.airY > 0.05 ? Math.sin(this.elapsed * 16 + u.id) * 0.85 : 0;
     parts.body.rotation.z =
       (u.type === 'tank'
         ? Math.sin(u.walkPhase) * 0.025
-        : Math.sin(u.walkPhase) * (u.fleeTimer > 0 ? 0.2 : u.type === 'zombie' ? 0.16 : 0.08)) + dodgeLean;
+        : Math.sin(u.walkPhase) * (u.fleeTimer > 0 ? 0.2 : u.type === 'zombie' ? 0.16 : 0.08)) + dodgeLean + airTumble;
 
     // Expressive universal attack lunge / recoil + per-unit signature attack animation!
     const atkArc = Math.sin(u.attackAnim * Math.PI);
@@ -5188,17 +5478,26 @@ export class BattleEngine {
         parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.35;
       }
     } else if (u.type === 'elephant') {
-      parts.body.position.z = atkArc * 0.45;
-      parts.body.rotation.x = -atkArc * 0.16;
-      if (parts.head) parts.head.rotation.x = -atkArc * 0.32 + u.chargeMomentum * 0.18;
-      if (parts.trunk) parts.trunk.rotation.x = -atkArc * 1.25 + Math.sin(u.walkPhase * 0.7) * 0.16;
+      const charging = u.elephantChargeTimer > 0;
+      const swingSide = u.elephantSwingSide || 1;
+      // Charging: lowered battering-ram head & flaring ears; Melee: violent side-to-side tusk impale head-swings!
+      parts.body.position.z = charging ? 0.26 : atkArc * 0.42;
+      parts.body.rotation.x = charging ? 0.16 : -atkArc * 0.14;
+      parts.body.rotation.y = charging ? 0 : atkArc * 0.34 * swingSide;
+      if (parts.head) {
+        parts.head.rotation.x = charging ? 0.36 : -atkArc * 0.28;
+        parts.head.rotation.y = charging ? 0 : atkArc * 0.62 * swingSide;
+      }
+      if (parts.trunk) {
+        parts.trunk.rotation.x = charging ? -0.95 : -atkArc * 1.15 + Math.sin(u.walkPhase * 0.7) * 0.16;
+      }
       if (parts.ears) {
-        const flap = 0.25 + atkArc * 0.55 + u.chargeMomentum * 0.25 + Math.sin(u.walkPhase) * 0.14;
+        const flap = (charging ? 0.85 : 0.25) + atkArc * 0.5 + Math.sin(u.walkPhase) * 0.14;
         parts.ears[0].rotation.y = -flap;
         parts.ears[1].rotation.y = flap;
       }
       if (parts.legs) {
-        const s = Math.sin(u.walkPhase) * 0.36;
+        const s = Math.sin(u.walkPhase) * (charging ? 0.58 : 0.36);
         parts.legs[0].rotation.x = s;
         parts.legs[1].rotation.x = -s;
         parts.legs[2].rotation.x = -s;
@@ -5228,13 +5527,23 @@ export class BattleEngine {
         parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.45;
       }
     } else if (u.type === 'terminator') {
-      parts.body.rotation.x = -atkArc * 0.08;
+      const flying = u.jetpackFlightY > 0.2;
+      parts.body.rotation.x = (flying ? 0.28 : 0) - atkArc * 0.08;
       if (parts.muzzleFlash && u.attackAnim < 0.68) parts.muzzleFlash.visible = false;
       if (parts.weapon) parts.weapon.position.z = 0.18 - atkArc * 0.16;
-      if (parts.leftArm) parts.leftArm.rotation.x = 0.35 - atkArc * 0.65;
+      if (parts.leftArm) parts.leftArm.rotation.x = (flying ? -0.35 : 0.35) - atkArc * 0.65;
+      if (parts.jetpackFlames) {
+        for (const fl of parts.jetpackFlames) {
+          fl.visible = flying;
+          if (flying) {
+            const flicker = 0.8 + Math.sin(this.elapsed * 38 + u.id) * 0.32;
+            fl.scale.set(1.0, flicker, 1.0);
+          }
+        }
+      }
       if (parts.legs) {
-        parts.legs[0].rotation.x = Math.sin(u.walkPhase) * 0.38;
-        parts.legs[1].rotation.x = -Math.sin(u.walkPhase) * 0.38;
+        parts.legs[0].rotation.x = flying ? 0.28 : Math.sin(u.walkPhase) * 0.38;
+        parts.legs[1].rotation.x = flying ? 0.18 : -Math.sin(u.walkPhase) * 0.38;
       }
     } else if (u.type === 'elf_archer') {
       parts.body.rotation.x = -atkArc * 0.14;

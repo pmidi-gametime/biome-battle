@@ -161,8 +161,8 @@ function requestStartBattle() {
   cancelInstantReplay();
   instantReplay.reset();
   victoryDelayTimer = 0;
-  director.setBattleDefaultManual();
-  ui.setActiveCamera('manual');
+  director.setBattleDefaultAuto();
+  ui.setActiveCamera('auto');
   setPhase('battle');
   engine.startBattle();
 }
@@ -172,8 +172,8 @@ function rematchBattle() {
   instantReplay.reset();
   engine.restoreSavedRoster();
   victoryDelayTimer = 0;
-  director.setBattleDefaultManual();
-  ui.setActiveCamera('manual');
+  director.setBattleDefaultAuto();
+  ui.setActiveCamera('auto');
   setPhase('battle');
   engine.startBattle();
 }
@@ -478,11 +478,21 @@ canvas.addEventListener('pointerleave', () => {
   if (!isDrawing) diorama.updateBrushCursor(false);
 });
 
-// Keyboard shortcuts (1-3 = Battle Cameras, WASD/Arrows = Pan, Space+Drag = Setup Pan, Cmd/Ctrl+Z = Undo)
+// Keyboard shortcuts (Space = Auto <-> Full Wide, 1-3 = Battle Cameras, WASD/Arrows = Pan, Space+Drag = Setup Pan, Cmd/Ctrl+Z = Undo)
 window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (phase === 'battle') {
-    if (k === '1') { director.setPreset('auto'); ui.setActiveCamera('auto'); }
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (director.preset === 'auto') {
+        cancelInstantReplay();
+        director.setPreset('wide');
+        ui.setActiveCamera('wide');
+      } else {
+        director.setPreset('auto');
+        ui.setActiveCamera('auto');
+      }
+    } else if (k === '1') { director.setPreset('auto'); ui.setActiveCamera('auto'); }
     else if (k === '2') { cancelInstantReplay(); director.setPreset('wide'); ui.setActiveCamera('wide'); }
     else if (k === '3') { cancelInstantReplay(); director.setPreset('manual'); ui.setActiveCamera('manual'); }
     else if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {

@@ -29,7 +29,7 @@ export class CameraDirector {
   constructor(camera) {
     this.camera = camera;
     this.mode = 'plan'; // 'plan' | 'battle'
-    this.preset = 'manual'; // 'manual' (default) | 'auto' | 'wide'
+    this.preset = 'auto'; // 'auto' (default) | 'wide' | 'manual'
 
     // Interactive Setup/Planning spherical camera state
     this.planTarget = new THREE.Vector3(0, 0, 1.4);
@@ -172,6 +172,17 @@ export class CameraDirector {
     const horiz = Math.hypot(offset.x, offset.z) || 0.001;
     this.manualPitch = THREE.MathUtils.clamp(Math.atan2(offset.y, horiz), 0.22, 1.38);
     this.desiredFov = BASE_FOV;
+  }
+
+  setBattleDefaultAuto() {
+    this.preset = 'auto';
+    this.replayRig = null;
+    this.currentShot = null;
+    this.hardCutNext = false;
+    this.telemetryPrimed = false;
+    this.victoryShotStarted = false;
+    this.desiredFov = BASE_FOV;
+    this.statusLabel = 'Auto • Director Live';
   }
 
   setBattleDefaultManual() {

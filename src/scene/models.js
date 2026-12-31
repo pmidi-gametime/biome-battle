@@ -303,7 +303,7 @@ export function createUnitModel(type, teamId) {
     silverBack.position.set(0, 1.24, -0.26);
     body.add(silverBack);
 
-    // Expressive gorilla head + team headband
+    // Expressive gorilla head
     const head = new THREE.Group();
     head.position.set(0, 1.82, 0.38);
     body.add(head);
@@ -316,12 +316,6 @@ export function createUnitModel(type, teamId) {
     jaw.scale.set(0.24, 0.18, 0.24);
     jaw.position.set(0, -0.09, 0.22);
     head.add(jaw);
-
-    const band = new THREE.Mesh(GEO.torus, teamMat);
-    band.rotation.x = Math.PI / 2;
-    band.scale.set(0.34, 0.34, 0.24);
-    band.position.set(0, 0.1, 0.02);
-    head.add(band);
 
     for (const side of [-1, 1]) {
       const eye = new THREE.Mesh(GEO.sphereLow, eyeMat);
@@ -514,12 +508,6 @@ export function createUnitModel(type, teamId) {
     const skull = new THREE.Mesh(GEO.sphere, skinMat);
     skull.scale.set(0.76, 0.78, 0.72);
     head.add(skull);
-
-    // Team forehead war-crest medallion
-    const crest = new THREE.Mesh(GEO.sphereLow, teamMat);
-    crest.scale.set(0.22, 0.28, 0.12);
-    crest.position.set(0, 0.34, 0.65);
-    head.add(crest);
 
     // Eyes
     for (const side of [-1, 1]) {
@@ -1097,11 +1085,46 @@ export function createUnitModel(type, teamId) {
     leftArm.rotation.x = 0.35;
     body.add(leftArm);
 
+    // Twin chrome Jetpack Thrusters + blazing flame cones (visible during short jetpack flights!)
+    const jetpack = new THREE.Group();
+    jetpack.position.set(0, 0.96, -0.28);
+    body.add(jetpack);
+    const jetpackFlames = [];
+    const jetFlameMatOuter = new THREE.MeshBasicMaterial({ color: 0x38d9ff, transparent: true, opacity: 0.88 });
+    const jetFlameMatCore = new THREE.MeshBasicMaterial({ color: 0xfff59d });
+    for (const side of [-0.16, 0.16]) {
+      const pod = new THREE.Mesh(GEO.capsule, darkSteelMat);
+      pod.scale.set(0.14, 0.32, 0.14);
+      pod.position.set(side, 0, 0);
+      const nozzle = new THREE.Mesh(GEO.cyl, chromeMat);
+      nozzle.scale.set(0.09, 0.12, 0.09);
+      nozzle.position.set(side, -0.24, 0);
+      jetpack.add(pod, nozzle);
+
+      const flameGroup = new THREE.Group();
+      flameGroup.position.set(side, -0.32, 0);
+      const fOuter = new THREE.Mesh(GEO.cone, jetFlameMatOuter);
+      fOuter.rotation.x = Math.PI;
+      fOuter.scale.set(0.11, 0.52, 0.11);
+      fOuter.position.y = -0.24;
+      fOuter.userData.noShadow = true;
+      const fCore = new THREE.Mesh(GEO.cone, jetFlameMatCore);
+      fCore.rotation.x = Math.PI;
+      fCore.scale.set(0.06, 0.34, 0.06);
+      fCore.position.y = -0.16;
+      fCore.userData.noShadow = true;
+      flameGroup.add(fOuter, fCore);
+      flameGroup.visible = false;
+      jetpack.add(flameGroup);
+      jetpackFlames.push(flameGroup);
+    }
+
     parts.head = head;
     parts.legs = [legL, legR];
     parts.weapon = weapon;
     parts.leftArm = leftArm;
     parts.muzzleFlash = muzzleFlash;
+    parts.jetpackFlames = jetpackFlames;
   } else if (type === 'unicorn') {
     const base = makeBaseRing(0.76, teamId);
     root.add(base);

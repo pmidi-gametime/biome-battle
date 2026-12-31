@@ -59,6 +59,8 @@ export class TerrainNavigator {
     // Terrain cost & classification buffers
     this.wallMask = new Uint8Array(TOTAL);
     this.treeMask = new Uint8Array(TOTAL);
+    this.thickTreeMask = new Uint8Array(TOTAL);
+    this.treeDensity = new Uint8Array(TOTAL);
     this.lakeMask = new Uint8Array(TOTAL);
     this.mudMask = new Uint8Array(TOTAL);
     this.baseCost = new Float32Array(TOTAL);
@@ -126,6 +128,8 @@ export class TerrainNavigator {
     this.wallMask.fill(0);
     this.solidMask.fill(0);
     this.treeMask.fill(0);
+    this.thickTreeMask.fill(0);
+    this.treeDensity.fill(0);
     this.lakeMask.fill(0);
     this.mudMask.fill(0);
     this.baseCost.fill(1.0);
@@ -196,11 +200,20 @@ export class TerrainNavigator {
               if (this.breachCost[idx] < 12.0) this.breachCost[idx] = 12.0;
             }
           } else if (t.type === 'tree') {
-            if (d <= t.radius + 0.22) {
+            if (d <= t.radius + 0.15) {
               this.treeMask[idx] = 1;
+              this.treeDensity[idx] = Math.min(255, this.treeDensity[idx] + 1);
               if (this.solidMask[idx] === 0) {
-                if (this.baseCost[idx] < 4.2) this.baseCost[idx] = 4.2;
-                if (this.breachCost[idx] < 4.2) this.breachCost[idx] = 4.2;
+                // Sparse single trees are passable by larger units (moderate slow);
+                // thick overlapping groves (2+ trees) become impassable walls for larger units!
+                if (this.treeDensity[idx] >= 2) {
+                  this.thickTreeMask[idx] = 1;
+                  this.baseCost[idx] = INF;
+                  if (this.breachCost[idx] < 14.0) this.breachCost[idx] = 14.0;
+                } else {
+                  if (this.baseCost[idx] < 2.2) this.baseCost[idx] = 2.2;
+                  if (this.breachCost[idx] < 2.2) this.breachCost[idx] = 2.2;
+                }
               }
             }
           } else if (t.type === 'lake') {
@@ -672,7 +685,7 @@ export class TerrainNavigator {
    * Fast raymarch checking whether a straight line from (x1,z1) to (x2,z2) is clear of walls
    * (and optionally lakes/mud/trees).
    */
-  hasClearPath(x1, z1, x2, z2, avoidHazards = true) {
+  hasClearPath(x1, z1, x2, z2, avoidHazards = true, isSmallUnit = false) {
     if (!this.hasTerrain) return true;
     const dx = x2 - x1;
     const dz = z2 - z1;
@@ -688,7 +701,8 @@ export class TerrainNavigator {
       const pz = z1 + dz * t;
       const idx = this.worldToRow(pz) * COLS + this.worldToCol(px);
       if (this.wallMask[idx] || this.lakeMask[idx]) return false;
-      if (avoidHazards && (this.mudMask[idx] || this.treeMask[idx])) {
+      if (!isSmallUnit && this.thickTreeMask[idx]) return false;
+      if (avoidHazards && (this.mudMask[idx] || (!isSmallUnit && this.treeMask[idx]))) {
         return false;
       }
     }
@@ -707,7 +721,7 @@ export class TerrainNavigator {
    * Evaluates terrain + tactical desirability penalty at (x, z) for kiting, retreating, and flanking.
    * When teamKey is provided, also avoids enemy Outpost 2x kill-zones and rewards friendly Fort cover!
    */
-  getSpotPenalty(x, z, teamKey = null) {
+  getSpotPenalty(x, z, teamKey = null, isSmallUnit = false) {
     // Strong border aversion so kiting/fleeing units curve along the arena instead of pinning themselves in corners
     let penalty = 0;
     const edgeX = ARENA.HALF_W - 2.4;
@@ -719,7 +733,8 @@ export class TerrainNavigator {
 
     const idx = this.worldToRow(z) * COLS + this.worldToCol(x);
     if (this.wallMask[idx] || this.lakeMask[idx]) penalty += 36;
-    else if (this.treeMask[idx]) penalty += 7.5;
+    else if (!isSmallUnit && this.thickTreeMask[idx]) penalty += 28;
+    else if (!isSmallUnit && this.treeMask[idx]) penalty += 4.5;
     if (this.mudMask[idx]) penalty += 4.5;
 
     if (teamKey) {
@@ -896,14 +911,14 @@ export class TerrainNavigator {
   /**
    * Lightweight obstacle-aware steering toward a specific world point (e.g. Ants hauling corpses home to their Nest).
    */
-  getPointSteer(x, z, tx, tz) {
+  getPointSteer(x, z, tx, tz, isSmallUnit = false) {
     const dx = tx - x;
     const dz = tz - z;
     const dist = Math.hypot(dx, dz) || 0.001;
     const nx = dx / dist;
     const nz = dz / dist;
 
-    if (!this.hasTerrain || this.hasClearPath(x, z, tx, tz, true)) {
+    if (!this.hasTerrain || this.hasClearPath(x, z, tx, tz, true, isSmallUnit)) {
       return { x: nx, z: nz };
     }
 
@@ -917,9 +932,9 @@ export class TerrainNavigator {
       const ang = baseAngle + offset;
       const cx = Math.cos(ang);
       const cz = Math.sin(ang);
-      const pNear = this.getSpotPenalty(x + cx * 1.6, z + cz * 1.6);
-      const pFar = this.getSpotPenalty(x + cx * 3.2, z + cz * 3.2);
-      const pLong = this.getSpotPenalty(x + cx * 5.0, z + cz * 5.0);
+      const pNear = this.getSpotPenalty(x + cx * 1.6, z + cz * 1.6, null, isSmallUnit);
+      const pFar = this.getSpotPenalty(x + cx * 3.2, z + cz * 3.2, null, isSmallUnit);
+      const pLong = this.getSpotPenalty(x + cx * 5.0, z + cz * 5.0, null, isSmallUnit);
       const score = Math.cos(offset) * 11.5 - pNear * 1.25 - pFar * 0.72 - pLong * 0.35;
       if (score > bestScore) {
         bestScore = score;
