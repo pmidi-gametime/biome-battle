@@ -850,6 +850,7 @@ export class EffectsManager {
     this.decals = [];
     this.projectiles = [];
     this.swirlClouds = [];
+    this.nextProjId = 1;
   }
 
   spawnParticle(x, y, z, vx, vy, vz, colorHex, size, life, gravity = 16, bounce = true) {
@@ -980,6 +981,7 @@ export class EffectsManager {
     const fDist = Math.hypot(fdx, fdz) || 1;
 
     this.projectiles.push({
+      id: this.nextProjId++,
       kind,
       team,
       dangerRadius,

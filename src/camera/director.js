@@ -3,7 +3,7 @@ import { ARENA } from '../config/units.js';
 import { getTerrainHeight } from '../scene/diorama.js';
 
 const BASE_FOV = 42;
-const SHOT_POOL = ['low_hero', 'frontline_push', 'orbit_hero', 'drone_top', 'crane_reveal', 'titan_track'];
+const SHOT_POOL = ['low_hero', 'frontline_push', 'orbit_hero', 'drone_top', 'crane_reveal', 'titan_track', 'projectile_chase'];
 
 function smoothstep(t) {
   const c = THREE.MathUtils.clamp(t, 0, 1);
@@ -73,6 +73,8 @@ export class CameraDirector {
     this.hardCutNext = false;
     this.victoryShotStarted = false;
     this.victoryYaw = 0;
+    this.pendingProjectileChase = false;
+    this.projectileCamCooldown = 2.0;
 
     // Active Instant Replay bespoke camera rig
     this.replayRig = null;
@@ -90,6 +92,8 @@ export class CameraDirector {
       this.telemetryPrimed = false;
       this.currentShot = null;
       this.shotBag.length = 0;
+      this.pendingProjectileChase = false;
+      this.projectileCamCooldown = 2.0;
       if (this.preset === 'wide') this.statusLabel = 'Full Wide Cam';
       else if (this.preset === 'manual') this.statusLabel = 'Manual Cam';
       else this.statusLabel = 'Auto • Director Live';
@@ -333,6 +337,53 @@ export class CameraDirector {
   // HOLLYWOOD AUTO-DIRECTOR SHOT SCHEDULER
   // ============================================================================
 
+  findChaseableProjectile(engine, requireFresh = false) {
+    const projs = engine.effects?.projectiles;
+    if (!projs || projs.length === 0) return null;
+    let best = null;
+    let bestRem = 0;
+    for (let i = 0; i < projs.length; i++) {
+      const pr = projs[i];
+      if (pr.kind !== 'shell' && pr.kind !== 'boulder') continue;
+      const frac = pr.t / Math.max(0.01, pr.duration);
+      const rem = pr.duration - pr.t;
+      // Ensure enough flight remaining to enjoy the ride (and if cutting mid-shot, catch freshly launched shells!)
+      if (rem < 0.24) continue;
+      if (requireFresh && frac > 0.35) continue;
+      if (rem > bestRem) {
+        bestRem = rem;
+        best = pr;
+      }
+    }
+    return best;
+  }
+
+  createProjectileChaseShot(pr) {
+    const side = Math.random() > 0.5 ? 1 : -1;
+    const label = pr.kind === 'boulder' ? 'Boulder Cam' : 'Tank Shell Cam';
+    const startPos = pr.mesh ? pr.mesh.position.clone() : new THREE.Vector3(pr.sx, pr.sy, pr.sz);
+    this.lastShotType = 'projectile_chase';
+    this.pendingProjectileChase = false;
+    this.projectileCamCooldown = 9.0 + Math.random() * 4.5;
+    return {
+      type: 'projectile_chase',
+      label,
+      elapsed: 0,
+      duration: 6.5, // Finishes cleanly 1.35s after impact!
+      side,
+      spinDir: side,
+      projId: pr.id,
+      projKind: pr.kind,
+      dirX: pr.dirX,
+      dirZ: pr.dirZ,
+      lastProjPos: startPos,
+      impactTarget: new THREE.Vector3(pr.tx, pr.ty, pr.tz),
+      impacted: false,
+      impactHold: 0,
+      anchor: startPos.clone(),
+    };
+  }
+
   pickNextShot(tel, engine) {
     if (this.shotBag.length === 0) {
       this.shotBag = [...SHOT_POOL];
@@ -350,6 +401,16 @@ export class CameraDirector {
     }
 
     let type = this.shotBag.pop();
+    if (type === 'projectile_chase') {
+      const liveProj = this.projectileCamCooldown <= 0 ? this.findChaseableProjectile(engine, false) : null;
+      if (liveProj) {
+        this.currentShot = this.createProjectileChaseShot(liveProj);
+        return;
+      }
+      // No shell/boulder in the air at this exact millisecond — arm opportunistic catch for the next launch!
+      this.pendingProjectileChase = true;
+      type = this.lastShotType === 'low_hero' ? 'frontline_push' : 'low_hero';
+    }
     // Only use titan_track if there's an exciting hero unit alive; otherwise swap to low_hero or orbit_hero
     const hasHero = tel.hero && tel.hero.alive;
     if (type === 'titan_track' && !hasHero) {
@@ -407,6 +468,70 @@ export class CameraDirector {
 
   evaluateAutoShot(shot, tel, engine, dt) {
     shot.elapsed += dt;
+
+    // --- SPECIAL HOLLYWOOD SHOT: HEAVY PROJECTILE CHASE CAM (Tank Shell / Cyclops Boulder!) ---
+    if (shot.type === 'projectile_chase') {
+      const pr = engine.effects?.projectiles?.find((item) => item.id === shot.projId);
+      const perpX = -shot.dirZ * shot.side;
+      const perpZ = shot.dirX * shot.side;
+
+      if (pr && pr.mesh) {
+        shot.lastProjPos.copy(pr.mesh.position);
+        const frac = THREE.MathUtils.clamp(pr.t / Math.max(0.01, pr.duration), 0, 1);
+
+        // Ride right behind & slightly offset-above the streaking shell/boulder looking ahead into the impact zone!
+        const trailBack = THREE.MathUtils.lerp(5.8, 7.6, frac);
+        const sideOff = THREE.MathUtils.lerp(2.2, 3.1, frac);
+        const heightOff = THREE.MathUtils.lerp(2.1, 3.4, frac);
+
+        const px = shot.lastProjPos.x - shot.dirX * trailBack + perpX * sideOff;
+        const pz = shot.lastProjPos.z - shot.dirZ * trailBack + perpZ * sideOff;
+        const floorY = getTerrainHeight(
+          THREE.MathUtils.clamp(px, -ARENA.HALF_W, ARENA.HALF_W),
+          THREE.MathUtils.clamp(pz, -ARENA.HALF_D, ARENA.HALF_D)
+        );
+        const py = Math.max(floorY + 2.2, shot.lastProjPos.y + heightOff);
+
+        // Look slightly past the shell/boulder toward the target so both the projectile AND victims fill the frame!
+        const lookLead = THREE.MathUtils.lerp(0.32, 0.72, frac);
+        const lx = THREE.MathUtils.lerp(shot.lastProjPos.x, shot.impactTarget.x, lookLead);
+        const ly = THREE.MathUtils.lerp(shot.lastProjPos.y, shot.impactTarget.y + 0.5, lookLead);
+        const lz = THREE.MathUtils.lerp(shot.lastProjPos.z, shot.impactTarget.z, lookLead);
+
+        this.desiredPos.set(px, py, pz);
+        this.desiredLook.set(lx, ly, lz);
+        this.desiredFov = THREE.MathUtils.lerp(49, 39, frac);
+      } else {
+        // Projectile just detonated! Hold smoothly for 1.35s pulling back across the explosion & flying debris!
+        if (!shot.impacted) {
+          shot.impacted = true;
+          shot.impactHold = 0;
+        }
+        shot.impactHold += dt;
+        const he = smoothstep(shot.impactHold / 1.35);
+        const pullBack = THREE.MathUtils.lerp(8.8, 15.2, he);
+        const sideArc = THREE.MathUtils.lerp(3.4, 6.2, he);
+        const px = shot.impactTarget.x - shot.dirX * pullBack + perpX * sideArc;
+        const pz = shot.impactTarget.z - shot.dirZ * pullBack + perpZ * sideArc;
+        const floorY = getTerrainHeight(
+          THREE.MathUtils.clamp(px, -ARENA.HALF_W, ARENA.HALF_W),
+          THREE.MathUtils.clamp(pz, -ARENA.HALF_D, ARENA.HALF_D)
+        );
+        const py = Math.max(floorY + 2.6, shot.impactTarget.y + THREE.MathUtils.lerp(4.2, 7.6, he));
+
+        this.desiredPos.set(px, py, pz);
+        this.desiredLook.set(shot.impactTarget.x, shot.impactTarget.y + 0.7, shot.impactTarget.z);
+        this.desiredFov = THREE.MathUtils.lerp(39, 43, he);
+
+        if (shot.impactHold >= 1.35) {
+          shot.elapsed = shot.duration; // Trigger next clean Auto cut!
+        }
+      }
+
+      this.statusLabel = `Auto • ${shot.label}`;
+      return;
+    }
+
     const t = Math.min(1, shot.elapsed / shot.duration);
     const e = smoothstep(t);
 
@@ -599,6 +724,25 @@ export class CameraDirector {
     }
 
     // --- HOLLYWOOD AUTO-DIRECTOR LIVE CUTS ---
+    this.projectileCamCooldown = Math.max(0, this.projectileCamCooldown - dt);
+
+    // Opportunistic Projectile Chase Cam: when a Tank Shell or Cyclops Boulder launches while the shot bag
+    // wants a projectile shot (or on a random roll after cooldown & >= 2.2s into current shot), cut onto it!
+    if (
+      this.currentShot &&
+      this.currentShot.type !== 'projectile_chase' &&
+      this.currentShot.elapsed >= 2.2 &&
+      this.projectileCamCooldown <= 0
+    ) {
+      const freshProj = this.findChaseableProjectile(engine, true);
+      if (freshProj && (this.pendingProjectileChase || Math.random() < 0.38)) {
+        this.currentShot = this.createProjectileChaseShot(freshProj);
+        this.evaluateAutoShot(this.currentShot, tel, engine, 0.001);
+        this.snapToDesired();
+        return;
+      }
+    }
+
     if (!this.currentShot || this.currentShot.elapsed >= this.currentShot.duration) {
       const shouldHardCut = this.currentShot !== null || this.hardCutNext;
       this.pickNextShot(tel, engine);
@@ -612,8 +756,11 @@ export class CameraDirector {
       this.evaluateAutoShot(this.currentShot, tel, engine, dt);
     }
 
-    // Silky Steadicam smoothing + gentle smooth explosion rumble (zero random twitch!)
-    this.applySmoothing(dt, 4.2, engine.cameraShake * 0.14);
+    // Tighter Steadicam responsiveness while riding a fast Tank Shell / Boulder, silky glide on normal shots!
+    const stiffness = this.currentShot?.type === 'projectile_chase'
+      ? (this.currentShot.impacted ? 4.8 : 11.5)
+      : 4.2;
+    this.applySmoothing(dt, stiffness, engine.cameraShake * 0.14);
   }
 
   snapToDesired() {
