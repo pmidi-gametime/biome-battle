@@ -6,10 +6,11 @@ import { createTerrainPropModel } from '../scene/terrainProps.js';
 import { SWARM_TYPES, SwarmInstancedRenderer } from '../scene/swarmRenderer.js';
 import { TerrainNavigator } from './navigation.js';
 
-const MAX_ANTS_PER_TEAM = 340;
+const MAX_ANTS_PER_TEAM = 380;
 const MAX_RATS_PER_TEAM = 200;
 export const MAX_TOTAL_UNITS = 1200;
 const MAX_CORPSES = 110;
+const MAX_NESTS_PER_TEAM = 5;
 const ANT_HILL_HP = 145;
 const ANT_HILL_RADIUS = 1.6;
 const ANT_BURROW_DURATION = 1.85;
@@ -567,6 +568,9 @@ export class BattleEngine {
         colonySize: startSize,
         visualScale: targetScale,
         breedTimer: Math.max(1.2, 2.8 - startSize * 0.03),
+        boostTimer: 0,
+        boostMult: 1.0,
+        expansionCooldown: 4.5,
         alive: true,
         state: 'building',
         buildTimer: 0,
@@ -1905,8 +1909,18 @@ export class BattleEngine {
           n.hp = Math.min(n.maxHp, n.hp + hpGain);
         }
 
-        // Continuous brood wave spawning proportional to current colonySize
-        n.breedTimer -= dt;
+        // Continuous brood wave spawning proportional to current colonySize + Corpse Delivery Breeding Boost!
+        let activeMult = 1.0;
+        if (n.boostTimer > 0) {
+          n.boostTimer = Math.max(0, n.boostTimer - dt);
+          activeMult = n.boostMult || 1.5;
+          if (n.boostTimer <= 0) n.boostMult = 1.0;
+          // Visual shimmer & eager dirt puffs while Ant Hill is in Breeding Overdrive!
+          if (Math.random() < dt * 4.5) {
+            this.effects.spawnDirtPuff(n.x, n.z, TEAMS[n.team].colorInt, 3);
+          }
+        }
+        n.breedTimer -= dt * activeMult;
         if (n.breedTimer <= 0) {
           const ratePerSimSec = THREE.MathUtils.clamp(0.2 + n.colonySize * 0.04, 0.24, 2.5);
           const batchSize = Math.max(1, Math.min(6, Math.round(1 + n.colonySize / 11)));
@@ -1930,6 +1944,14 @@ export class BattleEngine {
             this.effects.spawnDirtPuff(n.x, n.z, TEAMS[n.team].colorInt, Math.min(10, 4 + toSpawn));
             if (toSpawn >= 3) this.effects.sound.playHatch();
           }
+
+          // Growing Ant Colony Expansion: establish brand-new satellite Ant Hills across the plains!
+          n.expansionCooldown = Math.max(0, (n.expansionCooldown || 0) - (batchSize / ratePerSimSec));
+          if (n.colonySize >= 24 && n.expansionCooldown <= 0) {
+            this.tryExpandColonyNest(n, teamAntCount + toSpawn);
+          }
+        } else {
+          n.expansionCooldown = Math.max(0, (n.expansionCooldown || 0) - dt);
         }
       }
 
@@ -1952,6 +1974,124 @@ export class BattleEngine {
         n.model.hpBarFill.position.x = -(1 - pct) * 0.99;
       }
     }
+  }
+
+  /**
+   * When an Ant colony matures and grows large, dispatches a pioneer squad to burrow a brand-new satellite Ant Hill!
+   */
+  tryExpandColonyNest(parentNest, teamAntCount) {
+    const teamNests = this.nests.filter((item) => item.alive && item.team === parentNest.team);
+    if (teamNests.length >= MAX_NESTS_PER_TEAM) return false;
+    if (teamAntCount < teamNests.length * 20) return false;
+
+    // Pick an open expansion site 10–16u away (biased gently toward the midfield/enemy side)
+    const forwardBias = parentNest.team === 'A' ? 0 : Math.PI;
+    let bestSpot = null;
+    for (let attempt = 0; attempt < 18; attempt++) {
+      const ang = forwardBias + (Math.random() - 0.5) * Math.PI * 1.6;
+      const dist = 10.5 + Math.random() * 6.0;
+      const cx = THREE.MathUtils.clamp(parentNest.x + Math.cos(ang) * dist, -ARENA.HALF_W + 4.2, ARENA.HALF_W - 4.2);
+      const cz = THREE.MathUtils.clamp(parentNest.z + Math.sin(ang) * dist, -ARENA.HALF_D + 4.0, ARENA.HALF_D - 4.0);
+
+      // Must be clear of existing Ant Hills
+      let blocked = false;
+      for (let i = 0; i < this.nests.length; i++) {
+        const other = this.nests[i];
+        if (other.alive && Math.hypot(other.x - cx, other.z - cz) < 7.8) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+
+      // Must be on dry open ground (clear of Lakes, Walls, Forts, Outposts, Trees)
+      for (let i = 0; i < this.terrain.length; i++) {
+        const t = this.terrain[i];
+        if (!t.alive || t.type === 'mud') continue;
+        if (Math.hypot(t.x - cx, t.z - cz) < t.radius + 2.4) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) {
+        bestSpot = { x: cx, z: cz };
+        break;
+      }
+    }
+    if (!bestSpot) {
+      parentNest.expansionCooldown = 3.0;
+      return false;
+    }
+
+    // Gather a pioneer squad of 6–8 nearby emerged non-carrying ants to burrow the new hill!
+    const candidates = [];
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (
+        !u.alive ||
+        u.team !== parentNest.team ||
+        u.type !== 'ant' ||
+        u.burrowState !== 'emerged' ||
+        u.carryingCorpseId ||
+        u.targetCorpseId ||
+        u.fleeTimer > 0
+      ) {
+        continue;
+      }
+      candidates.push({ u, d: Math.hypot(u.x - bestSpot.x, u.z - bestSpot.z) });
+    }
+    if (candidates.length < 6) return false;
+    candidates.sort((a, b) => a.d - b.d);
+    const pioneers = candidates.slice(0, Math.min(8, candidates.length)).map((c) => c.u);
+
+    const ny = getTerrainHeight(bestSpot.x, bestSpot.z);
+    const model = createAntNestModel(parentNest.team);
+    model.root.position.set(bestSpot.x, ny, bestSpot.z);
+    model.root.scale.setScalar(0.08);
+    this.nestsGroup.add(model.root);
+
+    const startSize = pioneers.length;
+    const targetScale = THREE.MathUtils.clamp(0.74 + (startSize / 38) * 0.68, 0.76, 1.48);
+    const startHp = Math.min(540, Math.round(95 + startSize * 8.5));
+
+    const newNest = {
+      id: this.nextId++,
+      team: parentNest.team,
+      x: bestSpot.x,
+      z: bestSpot.z,
+      radius: ANT_HILL_RADIUS * Math.max(0.85, targetScale * 0.92),
+      hp: startHp,
+      maxHp: startHp,
+      colonySize: startSize,
+      visualScale: targetScale,
+      breedTimer: 2.2,
+      boostTimer: 0,
+      boostMult: 1.0,
+      expansionCooldown: 6.5,
+      alive: true,
+      state: 'building',
+      buildTimer: 0,
+      dirtTimer: 0,
+      biomass: 0,
+      pulse: 0.5,
+      hitFlash: 0,
+      emergencySpawns: 3,
+      model,
+    };
+    this.nests.push(newNest);
+
+    for (const p of pioneers) {
+      p.burrowState = 'to_nest';
+      p.homeNestId = newNest.id;
+    }
+
+    parentNest.colonySize = Math.max(12, parentNest.colonySize - 7);
+    parentNest.expansionCooldown = 6.5;
+
+    this.effects.spawnDirtPuff(bestSpot.x, bestSpot.z, TEAMS[parentNest.team].colorInt, 12);
+    this.effects.spawnRingPulse(bestSpot.x, bestSpot.z, TEAMS[parentNest.team].colorInt, 2.8);
+    this.recordDrama(bestSpot.x, bestSpot.z, `${TEAMS[parentNest.team].label} New Ant Colony!`, 2.6);
+    return true;
   }
 
   damageNest(nest, amount, attacker) {
@@ -3574,12 +3714,7 @@ export class BattleEngine {
     u.burstLeft = 0;
     u.chargeMomentum = 0;
 
-    if (u.carryingCorpseId) {
-      const c = this.corpses.find((item) => item.id === u.carryingCorpseId);
-      if (c) c.carrierId = null;
-      u.carryingCorpseId = null;
-    }
-    u.targetCorpseId = null;
+    this.releaseAntFromCorpse(u);
 
     if (u.model?.parts.panicBadge) u.model.parts.panicBadge.visible = true;
     this.stats.unitsRouted++;
@@ -3621,82 +3756,134 @@ export class BattleEngine {
     }
   }
 
+  getRequiredCarriers(type) {
+    if (type === 'tank') return 10;
+    if (type === 'trex' || type === 'cyclops' || type === 'elephant') return 7;
+    if (type === 'ape' || type === 'terminator' || type === 'unicorn') return 4;
+    if (type === 'ant' || type === 'rat' || type === 'cat' || type === 'bush_baby') return 1;
+    return 2;
+  }
+
+  releaseAntFromCorpse(u) {
+    const cid = u.carryingCorpseId || u.targetCorpseId;
+    if (cid) {
+      const c = this.corpses.find((item) => item.id === cid);
+      if (c) {
+        const ci = c.carrierIds.indexOf(u.id);
+        if (ci !== -1) c.carrierIds.splice(ci, 1);
+        const li = c.claimerIds.indexOf(u.id);
+        if (li !== -1) c.claimerIds.splice(li, 1);
+        if (c.carrierIds.length === 0 && c.claimerIds.length === 0) {
+          c.carrierTeam = null;
+        }
+      }
+    }
+    u.carryingCorpseId = null;
+    u.targetCorpseId = null;
+  }
+
   updateAntForaging(u, dt, foragingCounts, antTotals) {
     const teamNests = this.nests.filter((n) => n.alive && n.state === 'active' && n.team === u.team);
-    if (teamNests.length === 0) return false;
+    if (teamNests.length === 0) {
+      if (u.carryingCorpseId || u.targetCorpseId) this.releaseAntFromCorpse(u);
+      return false;
+    }
 
+    // 1. Currently gripping & cooperatively hauling a corpse (from tiny Rats up to T-Rexes & Tanks!)
     if (u.carryingCorpseId) {
       const corpse = this.corpses.find((c) => c.id === u.carryingCorpseId && !c.consumed && c.resurrectingForTeam === null);
-      if (!corpse) {
-        u.carryingCorpseId = null;
+      if (!corpse || (corpse.requiredCarriers > 2 && antTotals[u.team] < corpse.requiredCarriers)) {
+        this.releaseAntFromCorpse(u);
         return false;
       }
 
-      const nest = findNearest(teamNests, u.x, u.z);
-      const dx = nest.x - u.x;
-      const dz = nest.z - u.z;
-      const dist = Math.hypot(dx, dz) || 0.001;
-      const steer = this.nav.getPointSteer(u.x, u.z, nest.x, nest.z);
-      const antMult = this.getTerrainMoveMultiplier(u, dt);
+      const nest = findNearest(teamNests, corpse.x, corpse.z);
+      const slotIdx = Math.max(0, corpse.carrierIds.indexOf(u.id));
+      const totalSlots = Math.max(1, corpse.carrierIds.length);
+      const gripAngle = (slotIdx / totalSlots) * Math.PI * 2 + corpse.id * 0.7;
+      const gripR = corpse.radius * 0.72 + 0.32;
+      const gx = THREE.MathUtils.clamp(corpse.x + Math.cos(gripAngle) * gripR, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
+      const gz = THREE.MathUtils.clamp(corpse.z + Math.sin(gripAngle) * gripR, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
 
-      const dragSpeed = u.def.speed * (corpse.biomass >= 3 ? 0.58 : 0.74) * antMult;
-      u.x += steer.x * dragSpeed * dt;
-      u.z += steer.z * dragSpeed * dt;
-      u.facing = lerpAngle(u.facing, Math.atan2(steer.x, steer.z), Math.min(1, dt * 10));
-      u.walkPhase += dt * 14 * antMult;
-
-      const pullX = u.x - steer.x * (0.45 + corpse.radius * 0.45);
-      const pullZ = u.z - steer.z * (0.45 + corpse.radius * 0.45);
-      corpse.x = THREE.MathUtils.lerp(corpse.x, pullX, Math.min(1, dt * 12));
-      corpse.z = THREE.MathUtils.lerp(corpse.z, pullZ, Math.min(1, dt * 12));
-
-      if (dist < 1.85) {
-        this.deliverCorpseToNest(corpse, nest);
-        u.carryingCorpseId = null;
-      }
+      u.x = THREE.MathUtils.lerp(u.x, gx, Math.min(1, dt * 14));
+      u.z = THREE.MathUtils.lerp(u.z, gz, Math.min(1, dt * 14));
+      u.facing = lerpAngle(u.facing, Math.atan2(nest.x - corpse.x, nest.z - corpse.z), Math.min(1, dt * 10));
+      u.walkPhase += dt * 15;
       return true;
     }
 
+    // 2. Running over to latch onto a claimed enemy corpse (including heavy giants & Tanks!)
     if (u.targetCorpseId) {
       const corpse = this.corpses.find(
-        (c) => c.id === u.targetCorpseId && !c.consumed && c.carrierId === null && c.resurrectingForTeam === null
+        (c) =>
+          c.id === u.targetCorpseId &&
+          !c.consumed &&
+          c.resurrectingForTeam === null &&
+          (c.carrierTeam === null || c.carrierTeam === u.team)
       );
-      if (!corpse) {
-        u.targetCorpseId = null;
+      if (!corpse || (corpse.requiredCarriers > 2 && antTotals[u.team] < corpse.requiredCarriers)) {
+        this.releaseAntFromCorpse(u);
         return false;
       }
-      const dx = corpse.x - u.x;
-      const dz = corpse.z - u.z;
-      const dist = Math.hypot(dx, dz) || 0.001;
-      if (dist < 0.75 + corpse.radius * 0.5) {
-        corpse.carrierId = u.id;
+
+      const slotCount = Math.max(1, corpse.requiredCarriers);
+      const slotIdx = (u.id % slotCount);
+      const ang = (slotIdx / slotCount) * Math.PI * 2 + corpse.id * 0.7;
+      const gripR = corpse.radius * 0.72 + 0.32;
+      const tx = corpse.x + Math.cos(ang) * gripR;
+      const tz = corpse.z + Math.sin(ang) * gripR;
+      const dist = Math.hypot(tx - u.x, tz - u.z);
+
+      if (dist < 0.85 + corpse.radius * 0.35) {
+        const li = corpse.claimerIds.indexOf(u.id);
+        if (li !== -1) corpse.claimerIds.splice(li, 1);
+        if (!corpse.carrierIds.includes(u.id)) corpse.carrierIds.push(u.id);
+        corpse.carrierTeam = u.team;
         u.carryingCorpseId = corpse.id;
         u.targetCorpseId = null;
         return true;
       }
-      const steer = this.nav.getPointSteer(u.x, u.z, corpse.x, corpse.z);
+
+      const steer = this.nav.getPointSteer(u.x, u.z, tx, tz);
       const antMult = this.getTerrainMoveMultiplier(u, dt);
-      u.x += steer.x * u.def.speed * antMult * dt;
-      u.z += steer.z * u.def.speed * antMult * dt;
+      u.x += steer.x * u.def.speed * 1.1 * antMult * dt;
+      u.z += steer.z * u.def.speed * 1.1 * antMult * dt;
       u.facing = lerpAngle(u.facing, Math.atan2(steer.x, steer.z), Math.min(1, dt * 10));
-      u.walkPhase += dt * 13 * antMult;
+      u.walkPhase += dt * 14 * antMult;
       return true;
     }
 
-    const maxForagers = Math.max(1, Math.floor(antTotals[u.team] * 0.22));
+    // 3. Recruit foragers (up to 38% of colony so heavy giants & Tanks quickly assemble a lifting crew!)
+    const maxForagers = Math.max(2, Math.floor(antTotals[u.team] * 0.38));
     if (foragingCounts[u.team] < maxForagers && antTotals[u.team] < MAX_ANTS_PER_TEAM) {
       let bestCorpse = null;
-      let bestDist = 10.5;
+      let bestScore = Infinity;
       for (const c of this.corpses) {
-        if (c.consumed || c.carrierId !== null || c.resurrectingForTeam !== null || c.biomass <= 0) continue;
+        if (c.consumed || c.resurrectingForTeam !== null || c.biomass <= 0) continue;
         if (c.team === u.team) continue;
+        if (c.carrierTeam !== null && c.carrierTeam !== u.team) continue;
+
+        const assigned = c.carrierIds.length + c.claimerIds.length;
+        if (assigned >= c.requiredCarriers) continue;
+        // Need enough ants on our team to be able to lift this weight class!
+        if (c.requiredCarriers > 2 && antTotals[u.team] < c.requiredCarriers) continue;
+
+        const maxSearch = c.biomass >= 5 ? 24.0 : c.biomass >= 3 ? 17.5 : 12.5;
         const d = Math.hypot(c.x - u.x, c.z - u.z);
-        if (d < bestDist) {
-          bestDist = d;
+        if (d > maxSearch) continue;
+
+        // Strongly prioritize finishing a lifting crew already assembling on a heavy giant/Tank!
+        const rallyBonus = assigned > 0 ? 0.55 : 1.0;
+        const valueBonus = Math.max(0.45, 1.0 - c.biomass * 0.055);
+        const score = d * rallyBonus * valueBonus;
+        if (score < bestScore) {
+          bestScore = score;
           bestCorpse = c;
         }
       }
       if (bestCorpse) {
+        bestCorpse.carrierTeam = u.team;
+        bestCorpse.claimerIds.push(u.id);
         u.targetCorpseId = bestCorpse.id;
         foragingCounts[u.team]++;
         return true;
@@ -3708,23 +3895,40 @@ export class BattleEngine {
 
   deliverCorpseToNest(corpse, nest) {
     corpse.consumed = true;
-    if (corpse.mesh) this.unitsGroup.remove(corpse.mesh);
-    nest.biomass += corpse.biomass;
-    // Feeding corpses directly grows the colony's size & breeding rate faster!
-    nest.colonySize = Math.min(68, (nest.colonySize || 8) + corpse.biomass * 1.55);
+    // Release all ants who helped carry or rally toward this corpse
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (u.carryingCorpseId === corpse.id) u.carryingCorpseId = null;
+      if (u.targetCorpseId === corpse.id) u.targetCorpseId = null;
+    }
+    corpse.carrierIds.length = 0;
+    corpse.claimerIds.length = 0;
+    corpse.carrierTeam = null;
+
+    if (corpse.mesh) this.retireMeshForReplay(this.unitsGroup, corpse.mesh);
+
+    const b = Math.max(1, corpse.biomass);
+    nest.biomass += b;
+    // Bigger enemy = much bigger colony growth & breeding/spawning overdrive boost!
+    nest.colonySize = Math.min(72, (nest.colonySize || 8) + b * 2.0);
+    const boostMult = THREE.MathUtils.clamp(1.4 + b * 0.22, 1.5, 3.6);
+    const boostDuration = THREE.MathUtils.clamp(2.5 + b * 0.65, 3.0, 9.0);
+    nest.boostTimer = Math.min(12.5, (nest.boostTimer || 0) + boostDuration);
+    nest.boostMult = Math.max(nest.boostMult || 1.0, boostMult);
     nest.pulse = 1.0;
 
-    this.effects.spawnDirtPuff(nest.x, nest.z, TEAMS[nest.team].colorInt, 10);
-    this.effects.spawnRingPulse(nest.x, nest.z, TEAMS[nest.team].colorInt, 2.4 * (nest.visualScale || 1));
+    this.effects.spawnDirtPuff(nest.x, nest.z, TEAMS[nest.team].colorInt, Math.min(22, 8 + b * 2));
+    this.effects.spawnRingPulse(nest.x, nest.z, TEAMS[nest.team].colorInt, Math.min(4.6, 2.2 + b * 0.25) * (nest.visualScale || 1));
     this.effects.sound.playHatch();
 
     const currentAnts = this.units.filter((u) => u.alive && u.team === nest.team && u.type === 'ant').length;
-    const toHatch = Math.min(Math.floor(nest.biomass * 0.85), MAX_ANTS_PER_TEAM - currentAnts, MAX_TOTAL_UNITS - this.units.length);
+    const immediateHatch = Math.max(1, Math.round(b * 1.25));
+    const toHatch = Math.min(immediateHatch, MAX_ANTS_PER_TEAM - currentAnts, MAX_TOTAL_UNITS - this.units.length);
     if (toHatch > 0) {
-      nest.biomass = Math.max(0, nest.biomass - toHatch / 0.85);
+      nest.biomass = Math.max(0, nest.biomass - b);
       for (let i = 0; i < toHatch; i++) {
         const ang = Math.random() * Math.PI * 2;
-        const r = 1.45 + Math.random() * 0.65;
+        const r = (1.45 + Math.random() * 0.85) * Math.max(0.9, nest.visualScale || 1);
         const child = this.spawnUnit('ant', nest.team, nest.x + Math.cos(ang) * r, nest.z + Math.sin(ang) * r);
         if (child) child.homeNestId = nest.id;
       }
@@ -3732,10 +3936,11 @@ export class BattleEngine {
       const preyName = UNIT_DEFS[corpse.type].singular || UNIT_DEFS[corpse.type].name;
       const article = /^[AEIOU]/i.test(preyName) ? 'an' : 'a';
       this.onFeedEvent(
-        `🐜 ${TEAMS[nest.team].label} Colony dragged ${article} ${preyName} home → +${toHatch} Ant${toHatch > 1 ? 's' : ''}!`,
+        `🐜 ${TEAMS[nest.team].label} Colony hauled ${article} ${preyName} home → +${toHatch} Ants & ${boostMult.toFixed(1)}× Breed Boost!`,
         nest.team
       );
-      this.recordDrama(nest.x, nest.z, `${TEAMS[nest.team].label} Ant Colony Hatch`, 2);
+      const dramaPrio = b >= 6 ? 3.25 : 2.2;
+      this.recordDrama(nest.x, nest.z, `${TEAMS[nest.team].label} ${preyName} Feast!`, dramaPrio);
     }
   }
 
@@ -4176,11 +4381,7 @@ export class BattleEngine {
       else this.stats.killsB++;
     }
 
-    if (u.carryingCorpseId) {
-      const c = this.corpses.find((item) => item.id === u.carryingCorpseId);
-      if (c) c.carrierId = null;
-      u.carryingCorpseId = null;
-    }
+    this.releaseAntFromCorpse(u);
 
     // AI Murderbot core overload pulse on death!
     if (u.type === 'terminator') {
@@ -4223,9 +4424,7 @@ export class BattleEngine {
       }
       this.onFeedEvent(`💥 A ${TEAMS[u.team].label} Tank exploded in a massive fireball!`, attacker ? attacker.team : 'neutral');
       this.recordDrama(u.x, u.z, 'Tank Exploded!', 4.5);
-      // Keep blown-up tank hull hidden briefly so Instant Replays can show it intact before exploding!
-      this.retireMeshForReplay(this.unitsGroup, u.model.root);
-      return;
+      // Leave the wrecked Tank hull on the field so a large Ant colony (10+ Ants) can cooperatively haul it back to the nest!
     }
 
     const zombieTeam =
@@ -4265,12 +4464,15 @@ export class BattleEngine {
       vz: dirZ * 2.2,
       radius: u.def.radius,
       biomass: u.def.biomassValue,
+      requiredCarriers: this.getRequiredCarriers(u.type),
+      carrierIds: [],
+      claimerIds: [],
+      carrierTeam: null,
       mesh,
       tumble: 0,
       tumbleAxis: Math.random() > 0.5 ? 1 : -1,
       age: 0,
       consumed: false,
-      carrierId: null,
       resurrectingForTeam: zombieTeam || null,
       resurrectTimer: zombieTeam ? 1.35 : 0,
     };
@@ -4280,7 +4482,7 @@ export class BattleEngine {
     // Cap total resting corpses on the grass so huge 1200-unit battles keep draw calls low!
     if (this.corpses.length > MAX_CORPSES) {
       const dropIdx = this.corpses.findIndex(
-        (c) => c.carrierId === null && c.resurrectingForTeam === null && !c.consumed
+        (c) => c.carrierIds.length === 0 && c.claimerIds.length === 0 && c.resurrectingForTeam === null && !c.consumed
       );
       if (dropIdx !== -1) {
         if (this.corpses[dropIdx].mesh) this.unitsGroup.remove(this.corpses[dropIdx].mesh);
@@ -4304,7 +4506,51 @@ export class BattleEngine {
       c.age += dt;
       c.tumble = Math.min(1, c.tumble + dt * 4.2);
 
-      if (c.carrierId === null) {
+      // Prune any dead or detached carriers/claimers
+      for (let k = c.carrierIds.length - 1; k >= 0; k--) {
+        const cid = c.carrierIds[k];
+        const ant = this.units.find((u) => u.id === cid && u.alive && u.carryingCorpseId === c.id);
+        if (!ant) c.carrierIds.splice(k, 1);
+      }
+      for (let k = c.claimerIds.length - 1; k >= 0; k--) {
+        const cid = c.claimerIds[k];
+        const ant = this.units.find((u) => u.id === cid && u.alive && u.targetCorpseId === c.id);
+        if (!ant) c.claimerIds.splice(k, 1);
+      }
+      if (c.carrierIds.length === 0 && c.claimerIds.length === 0) {
+        c.carrierTeam = null;
+      }
+
+      // Cooperative Heavy Hauling: once enough Ants latch onto the corpse (up to 10 for a Tank!),
+      // they lift and march it straight back to their nearest Ant Hill together!
+      const minLift = c.requiredCarriers <= 2 ? 1 : c.requiredCarriers;
+      let beingHauled = false;
+      if (c.carrierIds.length >= minLift && c.carrierTeam) {
+        const teamNests = this.nests.filter((n) => n.alive && n.state === 'active' && n.team === c.carrierTeam);
+        if (teamNests.length > 0) {
+          beingHauled = true;
+          const nest = findNearest(teamNests, c.x, c.z);
+          const dist = Math.hypot(nest.x - c.x, nest.z - c.z);
+          const steer = this.nav.getPointSteer(c.x, c.z, nest.x, nest.z);
+          const crewRatio = Math.min(1.25, c.carrierIds.length / Math.max(1, c.requiredCarriers));
+          const baseHaul =
+            c.type === 'tank' ? 2.15 :
+            c.requiredCarriers >= 7 ? 2.35 :
+            c.requiredCarriers >= 4 ? 2.85 : 3.55;
+          const haulSpeed = baseHaul * (0.78 + crewRatio * 0.25);
+
+          c.x = THREE.MathUtils.clamp(c.x + steer.x * haulSpeed * dt, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
+          c.z = THREE.MathUtils.clamp(c.z + steer.z * haulSpeed * dt, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
+
+          if (dist < nest.radius + c.radius * 0.6 + 0.95) {
+            this.deliverCorpseToNest(c, nest);
+            this.corpses.splice(i, 1);
+            continue;
+          }
+        }
+      }
+
+      if (!beingHauled && c.carrierIds.length === 0) {
         c.x = THREE.MathUtils.clamp(c.x + c.vx * dt, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
         c.z = THREE.MathUtils.clamp(c.z + c.vz * dt, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
         c.vx *= Math.exp(-6 * dt);
@@ -4313,9 +4559,11 @@ export class BattleEngine {
 
       const y = getTerrainHeight(c.x, c.z);
       if (c.mesh) {
-        const lift = c.carrierId !== null ? 0.24 : 0.14;
-        c.mesh.position.set(c.x, y + lift, c.z);
-        const tumbleAngle = c.type === 'tank' ? 0.22 : Math.PI * 0.47;
+        const carryLift = beingHauled
+          ? 0.28 + Math.min(0.26, c.radius * 0.16) + Math.abs(Math.sin(this.elapsed * 10 + c.id)) * 0.06
+          : 0.14;
+        c.mesh.position.set(c.x, y + carryLift, c.z);
+        const tumbleAngle = c.type === 'tank' ? 0.26 : Math.PI * 0.47;
         c.mesh.rotation.z = c.tumble * tumbleAngle * c.tumbleAxis;
       }
 
@@ -4361,10 +4609,10 @@ export class BattleEngine {
         continue;
       }
 
-      if (c.carrierId === null && c.age > 20) {
-        const shrink = Math.max(0.01, 1 - (c.age - 20) / 1.5);
+      if (c.carrierIds.length === 0 && c.claimerIds.length === 0 && c.age > 22) {
+        const shrink = Math.max(0.01, 1 - (c.age - 22) / 1.5);
         if (c.mesh) c.mesh.scale.setScalar(shrink);
-        if (c.age > 21.5) {
+        if (c.age > 23.5) {
           if (c.mesh) this.unitsGroup.remove(c.mesh);
           this.corpses.splice(i, 1);
         }
