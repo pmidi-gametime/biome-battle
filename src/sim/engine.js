@@ -4362,7 +4362,7 @@ export class BattleEngine {
       let bestScore = Infinity;
       for (const c of this.corpses) {
         if (c.consumed || c.resurrectingForTeam !== null || c.biomass <= 0 || (c.unreachableTimer || 0) > 0) continue;
-        if (c.team === u.team) continue;
+        // Ants scavenge ALL fallen corpses — enemy units, friendly allies, and even dead Ants from their own colony!
         if (c.carrierTeam !== null && c.carrierTeam !== u.team) continue;
 
         const assigned = c.carrierIds.length + c.claimerIds.length;
@@ -4374,10 +4374,12 @@ export class BattleEngine {
         const d = Math.hypot(c.x - u.x, c.z - u.z);
         if (d > maxSearch) continue;
 
-        // Strongly prioritize finishing a lifting crew already assembling on a heavy giant/Tank!
+        // Strongly prioritize finishing a lifting crew already assembling on a heavy giant/Tank,
+        // with a gentle preference for fresh enemy kills when equally close
         const rallyBonus = assigned > 0 ? 0.55 : 1.0;
+        const teamBias = c.team !== u.team ? 0.9 : 1.0;
         const valueBonus = Math.max(0.45, 1.0 - c.biomass * 0.055);
-        const score = d * rallyBonus * valueBonus;
+        const score = d * rallyBonus * teamBias * valueBonus;
         if (score < bestScore) {
           bestScore = score;
           bestCorpse = c;
@@ -4410,11 +4412,14 @@ export class BattleEngine {
     if (corpse.mesh) this.retireMeshForReplay(this.unitsGroup, corpse.mesh);
 
     const b = Math.max(1, corpse.biomass);
+    const isOwnAnt = corpse.team === nest.team && corpse.type === 'ant';
     nest.biomass += b;
-    // Bigger enemy = much bigger colony growth & breeding/spawning overdrive boost!
-    nest.colonySize = Math.min(72, (nest.colonySize || 8) + b * 2.0);
-    const boostMult = THREE.MathUtils.clamp(1.4 + b * 0.22, 1.5, 3.6);
-    const boostDuration = THREE.MathUtils.clamp(2.5 + b * 0.65, 3.0, 9.0);
+    // Bigger corpse = bigger colony growth & breeding/spawning overdrive boost!
+    // Recycling own dead ants grants a slightly milder boost so colonies recycle cleanly without infinite loop runaway.
+    const growthFactor = isOwnAnt ? 0.65 : 1.0;
+    nest.colonySize = Math.min(72, (nest.colonySize || 8) + b * 2.0 * growthFactor);
+    const boostMult = THREE.MathUtils.clamp((isOwnAnt ? 1.25 : 1.4) + b * 0.22 * growthFactor, 1.3, 3.6);
+    const boostDuration = THREE.MathUtils.clamp((isOwnAnt ? 1.8 : 2.5) + b * 0.65 * growthFactor, 2.0, 9.0);
     nest.boostTimer = Math.min(12.5, (nest.boostTimer || 0) + boostDuration);
     nest.boostMult = Math.max(nest.boostMult || 1.0, boostMult);
     nest.pulse = 1.0;
@@ -4425,7 +4430,7 @@ export class BattleEngine {
 
     const currentAnts = this.units.filter((u) => u.alive && u.team === nest.team && u.type === 'ant').length +
       this.nests.reduce((acc, item) => acc + (item.alive && item.team === nest.team ? (item.stockpile || 0) : 0), 0);
-    const immediateHatch = Math.max(1, Math.round(b * 1.25));
+    const immediateHatch = isOwnAnt ? 1 : Math.max(1, Math.round(b * 1.25));
     const toHatch = Math.min(immediateHatch, MAX_ANTS_PER_TEAM - currentAnts, MAX_TOTAL_UNITS - this.units.length);
     if (toHatch > 0) {
       nest.biomass = Math.max(0, nest.biomass - b);
