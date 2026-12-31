@@ -509,6 +509,17 @@ export class BattleEngine {
         powerB += u.def.power;
       }
     }
+    // Include hidden ants stockpiling inside active Ant Hills so the player sees the ambush force building up!
+    for (const n of this.nests) {
+      if (!n.alive || !n.stockpile) continue;
+      if (n.team === 'A') {
+        countA += n.stockpile;
+        powerA += n.stockpile;
+      } else {
+        countB += n.stockpile;
+        powerB += n.stockpile;
+      }
+    }
     return { countA, countB, powerA, powerB };
   }
 
@@ -573,6 +584,10 @@ export class BattleEngine {
         boostTimer: 0,
         boostMult: 1.0,
         expansionCooldown: 4.5,
+        stockpile: 0,
+        ambushMode: false,
+        ambushTimer: 0,
+        ambushCooldown: 2.5,
         alive: true,
         state: 'building',
         buildTimer: 0,
@@ -1830,6 +1845,29 @@ export class BattleEngine {
   }
 
   updateNests(dt) {
+    // Pre-compute live per-team surface ant counts, power & enemy unit lists for ambush/bait evaluation
+    const surfaceAnts = { A: 0, B: 0 };
+    const totalAnts = { A: 0, B: 0 };
+    const teamPower = { A: 0, B: 0 };
+    const unitsByTeam = { A: [], B: [] };
+
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (!u.alive) continue;
+      if (u.type === 'ant') {
+        totalAnts[u.team]++;
+        if (u.burrowState === 'emerged') surfaceAnts[u.team]++;
+      }
+      if (u.burrowState !== 'digging') {
+        teamPower[u.team] += u.def.power;
+        unitsByTeam[u.team].push(u);
+      }
+    }
+    for (let i = 0; i < this.nests.length; i++) {
+      const n = this.nests[i];
+      if (n.alive && n.stockpile > 0) totalAnts[n.team] += n.stockpile;
+    }
+
     for (const n of this.nests) {
       if (!n.alive) continue;
 
@@ -1870,8 +1908,7 @@ export class BattleEngine {
 
           // Bonus brood surge upon finishing the Ant Hill (proportional to starting colony size!)
           const bonusBrood = Math.min(8, Math.max(1, Math.floor(n.colonySize * 0.22)));
-          const currentAnts = this.units.filter((u) => u.alive && u.team === n.team && u.type === 'ant').length;
-          const canSpawn = Math.min(bonusBrood, MAX_ANTS_PER_TEAM - currentAnts, MAX_TOTAL_UNITS - this.units.length);
+          const canSpawn = Math.min(bonusBrood, MAX_ANTS_PER_TEAM - totalAnts[n.team], MAX_TOTAL_UNITS - this.units.length);
           for (let k = 0; k < canSpawn; k++) {
             const ang = Math.random() * Math.PI * 2;
             const r = (1.35 + Math.random() * 0.85) * Math.max(0.9, n.visualScale);
@@ -1879,6 +1916,8 @@ export class BattleEngine {
             if (spawned) {
               spawned.homeNestId = n.id;
               this.stats.antsHatched++;
+              totalAnts[n.team]++;
+              surfaceAnts[n.team]++;
               emergedCount++;
             }
           }
@@ -1894,8 +1933,25 @@ export class BattleEngine {
         continue;
       }
 
-      // --- ORGANIC COLONY GROWTH & PROPORTIONAL CONTINUOUS BROOD SPAWNING ---
+      // If battle is already over, let any hidden stockpiled ants pop out to celebrate victory!
+      if (this.finished) {
+        if (n.stockpile > 0 || n.ambushMode) {
+          this.eruptAmbushSwarm(n, false);
+        }
+      }
+
+      // --- ORGANIC COLONY GROWTH, AMBUSH STOCKPILING & PROPORTIONAL BROOD SPAWNING ---
       if (!this.finished) {
+        const enemyTeam = n.team === 'A' ? 'B' : 'A';
+        const enemyList = unitsByTeam[enemyTeam];
+        let nearestEnemyDist = Infinity;
+        for (let ei = 0; ei < enemyList.length; ei++) {
+          const e = enemyList[ei];
+          if (e.garrisonOutpostId) continue;
+          const d = Math.hypot(e.x - n.x, e.z - n.z);
+          if (d < nearestEnemyDist) nearestEnemyDist = d;
+        }
+
         // Nest steadily matures over time (even a small nest grows into a bigger colony if left alive!)
         const prevMaxHp = n.maxHp;
         n.colonySize = Math.min(68, n.colonySize + dt * 0.58);
@@ -1909,6 +1965,65 @@ export class BattleEngine {
           const hpGain = nextMaxHp - prevMaxHp;
           n.maxHp = nextMaxHp;
           n.hp = Math.min(n.maxHp, n.hp + hpGain);
+        }
+
+        // --- ANTI-TRICKLE AMBUSH GUARDRAIL ---
+        // When surface ants are getting picked off/low while enemies sit back at range (>10u),
+        // hide & stockpile ants inside the Ant Hill to bait the enemy closer and burst out in one massive wave!
+        n.ambushCooldown = Math.max(0, (n.ambushCooldown || 0) - dt);
+        if (!n.ambushMode && n.ambushCooldown <= 0 && enemyList.length > 0 && nearestEnemyDist > 10.0) {
+          const lowSurfaceAnts = surfaceAnts[n.team] <= 8;
+          const outgunnedTrickle =
+            surfaceAnts[n.team] < Math.min(16, Math.max(7, Math.round(n.colonySize * 0.36))) &&
+            teamPower[enemyTeam] > teamPower[n.team] * 1.25;
+          if (lowSurfaceAnts || outgunnedTrickle) {
+            n.ambushMode = true;
+            n.ambushTimer = 0;
+            // Recall loose nearby surface ants back inside the hill so enemies stop getting distracted & march in!
+            for (let ui = 0; ui < this.units.length; ui++) {
+              const ant = this.units[ui];
+              if (
+                !ant.alive ||
+                ant.team !== n.team ||
+                ant.type !== 'ant' ||
+                ant.burrowState !== 'emerged' ||
+                ant.carryingCorpseId ||
+                ant.targetCorpseId
+              ) {
+                continue;
+              }
+              if (Math.hypot(ant.x - n.x, ant.z - n.z) <= 13.5) {
+                // Only recall if not already locked in close melee
+                let inMelee = false;
+                this.forEachNearby(ant.x, ant.z, 3.6, (other) => {
+                  if (other.team !== ant.team && !other.garrisonOutpostId) inMelee = true;
+                });
+                if (!inMelee) {
+                  ant.burrowState = 'retreat_to_nest';
+                  ant.homeNestId = n.id;
+                  surfaceAnts[n.team] = Math.max(0, surfaceAnts[n.team] - 1);
+                }
+              }
+            }
+          }
+        }
+
+        if (n.ambushMode) {
+          n.ambushTimer = (n.ambushTimer || 0) + dt;
+          // Menacing underground rumble & occasional dirt puff while ants mass inside the hill!
+          if (n.stockpile > 0 && Math.random() < dt * 2.2) {
+            this.effects.spawnDirtPuff(n.x, n.z, TEAMS[n.team].colorInt, 2);
+            n.pulse = Math.max(n.pulse, 0.32);
+          }
+
+          const ambushWaveTarget = Math.max(15, Math.min(36, Math.round(12 + n.colonySize * 0.52)));
+          const baitSprung = nearestEnemyDist <= 9.5;
+          const massedWaveReady = n.stockpile >= ambushWaveTarget;
+          const maxHoldReached = n.ambushTimer >= 7.2 && n.stockpile >= 6;
+          if (baitSprung || massedWaveReady || maxHoldReached) {
+            const released = this.eruptAmbushSwarm(n, baitSprung);
+            surfaceAnts[n.team] += released;
+          }
         }
 
         // Continuous brood wave spawning proportional to current colonySize + Corpse Delivery Breeding Boost!
@@ -1928,29 +2043,34 @@ export class BattleEngine {
           const batchSize = Math.max(1, Math.min(6, Math.round(1 + n.colonySize / 11)));
           n.breedTimer = batchSize / ratePerSimSec;
 
-          let teamAntCount = 0;
-          for (let i = 0; i < this.units.length; i++) {
-            const u = this.units[i];
-            if (u.alive && u.team === n.team && u.type === 'ant') teamAntCount++;
-          }
-          const toSpawn = Math.min(batchSize, MAX_ANTS_PER_TEAM - teamAntCount, MAX_TOTAL_UNITS - this.units.length);
+          const toSpawn = Math.min(batchSize, MAX_ANTS_PER_TEAM - totalAnts[n.team], MAX_TOTAL_UNITS - this.units.length);
           if (toSpawn > 0) {
-            for (let k = 0; k < toSpawn; k++) {
-              const ang = Math.random() * Math.PI * 2;
-              const r = (1.35 + Math.random() * 0.75) * Math.max(0.9, n.visualScale);
-              const child = this.spawnUnit('ant', n.team, n.x + Math.cos(ang) * r, n.z + Math.sin(ang) * r);
-              if (child) child.homeNestId = n.id;
+            if (n.ambushMode) {
+              // Hide newly bred ants underground inside the nest to build up an overwhelming ambush swarm!
+              n.stockpile = (n.stockpile || 0) + toSpawn;
+              totalAnts[n.team] += toSpawn;
+              this.stats.antsHatched += toSpawn;
+              n.pulse = 0.55;
+            } else {
+              for (let k = 0; k < toSpawn; k++) {
+                const ang = Math.random() * Math.PI * 2;
+                const r = (1.35 + Math.random() * 0.75) * Math.max(0.9, n.visualScale);
+                const child = this.spawnUnit('ant', n.team, n.x + Math.cos(ang) * r, n.z + Math.sin(ang) * r);
+                if (child) child.homeNestId = n.id;
+              }
+              totalAnts[n.team] += toSpawn;
+              surfaceAnts[n.team] += toSpawn;
+              this.stats.antsHatched += toSpawn;
+              n.pulse = 0.85;
+              this.effects.spawnDirtPuff(n.x, n.z, TEAMS[n.team].colorInt, Math.min(10, 4 + toSpawn));
+              if (toSpawn >= 3) this.effects.sound.playHatch();
             }
-            this.stats.antsHatched += toSpawn;
-            n.pulse = 0.85;
-            this.effects.spawnDirtPuff(n.x, n.z, TEAMS[n.team].colorInt, Math.min(10, 4 + toSpawn));
-            if (toSpawn >= 3) this.effects.sound.playHatch();
           }
 
           // Growing Ant Colony Expansion: establish brand-new satellite Ant Hills across the plains!
           n.expansionCooldown = Math.max(0, (n.expansionCooldown || 0) - (batchSize / ratePerSimSec));
-          if (n.colonySize >= 24 && n.expansionCooldown <= 0) {
-            this.tryExpandColonyNest(n, teamAntCount + toSpawn);
+          if (!n.ambushMode && n.colonySize >= 24 && n.expansionCooldown <= 0) {
+            this.tryExpandColonyNest(n, totalAnts[n.team]);
           }
         } else {
           n.expansionCooldown = Math.max(0, (n.expansionCooldown || 0) - dt);
@@ -1976,6 +2096,51 @@ export class BattleEngine {
         n.model.hpBarFill.position.x = -(1 - pct) * 0.99;
       }
     }
+  }
+
+  /**
+   * Springs an Ant Hill's hidden stockpile in a sudden overwhelming swarm eruption!
+   */
+  eruptAmbushSwarm(nest, isTrap = false) {
+    nest.ambushMode = false;
+    nest.ambushTimer = 0;
+    nest.ambushCooldown = 4.2;
+
+    // Release any ants currently running back to hide in this nest
+    let released = 0;
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (u.alive && u.type === 'ant' && u.homeNestId === nest.id && u.burrowState === 'retreat_to_nest') {
+        u.burrowState = 'emerged';
+        released++;
+      }
+    }
+
+    const count = nest.stockpile || 0;
+    nest.stockpile = 0;
+    if (count <= 0) return released;
+
+    const canSpawn = Math.min(count, MAX_TOTAL_UNITS - this.units.length);
+    for (let k = 0; k < canSpawn; k++) {
+      const ang = (k / Math.max(1, canSpawn)) * Math.PI * 2 + Math.random() * 0.35;
+      const r = (1.35 + Math.random() * 1.15) * Math.max(0.9, nest.visualScale || 1);
+      const child = this.spawnUnit('ant', nest.team, nest.x + Math.cos(ang) * r, nest.z + Math.sin(ang) * r);
+      if (child) {
+        child.homeNestId = nest.id;
+        released++;
+      }
+    }
+
+    nest.pulse = 1.0;
+    this.effects.spawnDirtPuff(nest.x, nest.z, TEAMS[nest.team].colorInt, Math.min(24, 10 + canSpawn));
+    this.effects.spawnRingPulse(nest.x, nest.z, TEAMS[nest.team].colorInt, 3.6 * Math.max(0.95, nest.visualScale || 1));
+    this.effects.sound.playHatch();
+
+    const label = isTrap
+      ? `${TEAMS[nest.team].label} Ant Ambush!`
+      : `${TEAMS[nest.team].label} Ant Swarm Surge!`;
+    this.recordDrama(nest.x, nest.z, label, canSpawn >= 14 ? 3.25 : 2.5);
+    return released;
   }
 
   /**
@@ -2070,6 +2235,10 @@ export class BattleEngine {
       boostTimer: 0,
       boostMult: 1.0,
       expansionCooldown: 6.5,
+      stockpile: 0,
+      ambushMode: false,
+      ambushTimer: 0,
+      ambushCooldown: 2.5,
       alive: true,
       state: 'building',
       buildTimer: 0,
@@ -2106,6 +2275,17 @@ export class BattleEngine {
       this.effects.spawnDirtPuff(nest.x, nest.z, 0x7c5030, 4);
     }
 
+    // If an enemy starts bombarding or attacking a nest with hidden ambush ants inside, spring the counter-swarm!
+    if (
+      nest.state === 'active' &&
+      nest.ambushMode &&
+      (nest.hp < nest.maxHp * 0.72 ||
+        (nest.stockpile || 0) >= 10 ||
+        (attacker && Math.hypot(attacker.x - nest.x, attacker.z - nest.z) <= 11.0))
+    ) {
+      this.eruptAmbushSwarm(nest, true);
+    }
+
     if (nest.state === 'active' && nest.emergencySpawns > 0) {
       const hpRatio = nest.hp / nest.maxHp;
       if (
@@ -2131,6 +2311,10 @@ export class BattleEngine {
     }
 
     if (nest.hp <= 0) {
+      // Burst any remaining stockpiled ambush ants out of the collapsing Ant Hill rubble!
+      if ((nest.stockpile || 0) > 0) {
+        this.eruptAmbushSwarm(nest, true);
+      }
       nest.alive = false;
       this.stats.hillsDestroyed++;
       this.retireMeshForReplay(this.nestsGroup, nest.model.root);
@@ -2189,10 +2373,32 @@ export class BattleEngine {
       }
     }
 
-    // --- ANT INITIAL BURROWING PHASE ---
+    // --- ANT INITIAL BURROWING & AMBUSH RETREAT PHASE ---
     if (u.type === 'ant' && u.burrowState !== 'emerged') {
       const nest = this.nests.find((n) => n.id === u.homeNestId && n.alive);
-      if (!nest || nest.state === 'active') {
+      if (u.burrowState === 'retreat_to_nest') {
+        if (!nest || !nest.ambushMode) {
+          u.burrowState = 'emerged';
+        } else {
+          const dx = nest.x - u.x;
+          const dz = nest.z - u.z;
+          const dist = Math.hypot(dx, dz) || 0.001;
+          if (dist < nest.radius + 0.65) {
+            // Duck safely underground into the Ant Hill's ambush stockpile!
+            nest.stockpile = (nest.stockpile || 0) + 1;
+            u.alive = false;
+            this.effects.spawnDirtPuff(nest.x, nest.z, 0x9b6b43, 2);
+            return;
+          }
+          const steer = this.nav.getPointSteer(u.x, u.z, nest.x, nest.z);
+          const antMult = this.getTerrainMoveMultiplier(u, dt);
+          u.x += steer.x * u.def.speed * 1.2 * antMult * dt;
+          u.z += steer.z * u.def.speed * 1.2 * antMult * dt;
+          u.facing = lerpAngle(u.facing, Math.atan2(steer.x, steer.z), Math.min(1, dt * 12));
+          u.walkPhase += dt * 16 * antMult;
+          return;
+        }
+      } else if (!nest || nest.state === 'active') {
         u.burrowState = 'emerged';
         if (u.model) u.model.root.visible = true;
       } else if (u.burrowState === 'to_nest') {
@@ -3952,16 +4158,21 @@ export class BattleEngine {
     this.effects.spawnRingPulse(nest.x, nest.z, TEAMS[nest.team].colorInt, Math.min(4.6, 2.2 + b * 0.25) * (nest.visualScale || 1));
     this.effects.sound.playHatch();
 
-    const currentAnts = this.units.filter((u) => u.alive && u.team === nest.team && u.type === 'ant').length;
+    const currentAnts = this.units.filter((u) => u.alive && u.team === nest.team && u.type === 'ant').length +
+      this.nests.reduce((acc, item) => acc + (item.alive && item.team === nest.team ? (item.stockpile || 0) : 0), 0);
     const immediateHatch = Math.max(1, Math.round(b * 1.25));
     const toHatch = Math.min(immediateHatch, MAX_ANTS_PER_TEAM - currentAnts, MAX_TOTAL_UNITS - this.units.length);
     if (toHatch > 0) {
       nest.biomass = Math.max(0, nest.biomass - b);
-      for (let i = 0; i < toHatch; i++) {
-        const ang = Math.random() * Math.PI * 2;
-        const r = (1.45 + Math.random() * 0.85) * Math.max(0.9, nest.visualScale || 1);
-        const child = this.spawnUnit('ant', nest.team, nest.x + Math.cos(ang) * r, nest.z + Math.sin(ang) * r);
-        if (child) child.homeNestId = nest.id;
+      if (nest.ambushMode) {
+        nest.stockpile = (nest.stockpile || 0) + toHatch;
+      } else {
+        for (let i = 0; i < toHatch; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          const r = (1.45 + Math.random() * 0.85) * Math.max(0.9, nest.visualScale || 1);
+          const child = this.spawnUnit('ant', nest.team, nest.x + Math.cos(ang) * r, nest.z + Math.sin(ang) * r);
+          if (child) child.homeNestId = nest.id;
+        }
       }
       this.stats.antsHatched += toHatch;
       const preyName = UNIT_DEFS[corpse.type].singular || UNIT_DEFS[corpse.type].name;
