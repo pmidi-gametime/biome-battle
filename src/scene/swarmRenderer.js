@@ -349,9 +349,10 @@ export class SwarmInstancedRenderer {
       if (!c.isInstanced || c.consumed) continue;
 
       const y = getTerrainHeight(c.x, c.z);
-      const lift = c.carrierId !== null ? 0.24 : 0.14;
+      const hasCarriers = c.carrierIds ? c.carrierIds.length > 0 : Boolean(c.carrierId);
+      const lift = hasCarriers ? 0.24 : 0.14;
       const twitch = c.resurrectingForTeam ? Math.sin(c.age * 45) * 0.05 : 0;
-      const shrink = c.carrierId === null && c.age > 20 ? Math.max(0.01, 1 - (c.age - 20) / 1.5) : 1;
+      const shrink = !hasCarriers && c.age > 22 ? Math.max(0.01, 1 - (c.age - 22) / 1.5) : 1;
 
       d.position.set(c.x + twitch, y + lift, c.z);
       d.rotation.set(0, c.facing || 0, c.tumble * (Math.PI * 0.47) * c.tumbleAxis, 'YXZ');

@@ -408,8 +408,10 @@ export class BattleEngine {
       homeNestId: null,
       carryingCorpseId: null,
       targetCorpseId: null,
-      // Cat cornered fury
+      // Cat cornered fury & timed skittish dart
       corneredFuryTimer: 0,
+      catSkittishTimer: 0,
+      catSkittishCooldown: 0,
       // Rat rapid breeding & red-eye frenzy
       reproduceTimer: def.reproduceInterval ? (6.5 + Math.random() * 4.5) : 99,
       redEyesActive: false,
@@ -2159,6 +2161,8 @@ export class BattleEngine {
     u.hitFlash = Math.max(0, u.hitFlash - dt * 5.0);
     u.rallyGrace = Math.max(0, u.rallyGrace - dt);
     u.corneredFuryTimer = Math.max(0, u.corneredFuryTimer - dt);
+    u.catSkittishTimer = Math.max(0, (u.catSkittishTimer || 0) - dt);
+    u.catSkittishCooldown = Math.max(0, (u.catSkittishCooldown || 0) - dt);
     u.evadeTimer = Math.max(0, (u.evadeTimer || 0) - dt);
     u.evadeDustCd = Math.max(0, (u.evadeDustCd || 0) - dt);
     u.underRangedFireTimer = Math.max(0, (u.underRangedFireTimer || 0) - dt);
@@ -2433,44 +2437,58 @@ export class BattleEngine {
     }
 
     // --- CAT SKITTISH & CORNERED FURY BEHAVIOR ---
+    // Cats stay skittish around giants when smaller prey exists (and make brief dart-backs with cooldown),
+    // but NEVER get trapped in an endless wide circle around a Cyclops/Giant — they pounce in & unleash Cornered Fury!
     if (u.type === 'cat' && enemyUnits.length > 0) {
       let closeEnemies = 0;
       let bigThreat = null;
       let bigThreatDist = Infinity;
       let closestDist = Infinity;
+      let hasSmallerPrey = false;
 
       for (const e of enemyUnits) {
+        if (e.garrisonOutpostId) continue;
         const d = Math.hypot(e.x - u.x, e.z - u.z);
-        if (d < 3.4) closeEnemies++;
-        if (d < closestDist) closestDist = d;
-        if (e.def.power >= 6 && d < 6.2 && d < bigThreatDist) {
-          bigThreatDist = d;
+        const edgeDist = Math.max(0, d - e.def.radius);
+        if (edgeDist < 2.8) closeEnemies++;
+        if (edgeDist < closestDist) closestDist = edgeDist;
+        if (e.def.power < 6) {
+          hasSmallerPrey = true;
+        } else if (edgeDist < 4.4 && edgeDist < bigThreatDist) {
+          bigThreatDist = edgeDist;
           bigThreat = e;
         }
       }
 
       const nearEdge = Math.abs(u.x) > ARENA.HALF_W - 4.5 || Math.abs(u.z) > ARENA.HALF_D - 4.0;
-      if (closestDist < 2.5 && (nearEdge || u.hp < u.maxHp * 0.72 || closeEnemies >= 2)) {
+      if (closestDist < 2.3 && (nearEdge || u.hp < u.maxHp * 0.78 || closeEnemies >= 2 || !hasSmallerPrey)) {
         if (u.corneredFuryTimer <= 0) {
-          u.corneredFuryTimer = 3.2;
+          u.corneredFuryTimer = 3.6;
+          u.catSkittishTimer = 0;
           this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.6, u.z, 0xffd24c, 6);
         }
-      } else if (u.corneredFuryTimer <= 0 && bigThreat && bigThreatDist < 5.8 && bigThreatDist > 2.2) {
-        // Skittish & distant! Dart safely around walls, lakes & mud away from intimidating giants
-        const dx = u.x - bigThreat.x;
-        const dz = u.z - bigThreat.z;
-        const d = Math.hypot(dx, dz) || 1;
-        const strafe = (u.id % 2 === 0 ? 1 : -1) * 0.42;
-        const rawX = dx / d - (dz / d) * strafe;
-        const rawZ = dz / d + (dx / d) * strafe;
-        const rLen = Math.hypot(rawX, rawZ) || 1;
-        const safe = this.nav.getSafeRetreatDir(u.x, u.z, rawX / rLen, rawZ / rLen, u.team);
-        const catMult = this.getTerrainMoveMultiplier(u, dt);
-        u.x += safe.x * u.def.speed * 0.92 * catMult * dt;
-        u.z += safe.z * u.def.speed * 0.92 * catMult * dt;
-        u.facing = lerpAngle(u.facing, Math.atan2(safe.x, safe.z), Math.min(1, dt * 12));
-        u.walkPhase += dt * 15 * catMult;
-        return;
+      } else if (u.corneredFuryTimer <= 0 && bigThreat && hasSmallerPrey) {
+        // Only dart skittishly away from a giant when there is smaller prey to hunt, with a clean cooldown!
+        if (u.catSkittishTimer <= 0 && u.catSkittishCooldown <= 0 && bigThreatDist < 4.0 && bigThreatDist > 1.4) {
+          u.catSkittishTimer = 0.85;
+          u.catSkittishCooldown = 4.2;
+        }
+        if (u.catSkittishTimer > 0) {
+          const dx = u.x - bigThreat.x;
+          const dz = u.z - bigThreat.z;
+          const d = Math.hypot(dx, dz) || 1;
+          const strafe = (u.id % 2 === 0 ? 1 : -1) * 0.35;
+          const rawX = dx / d - (dz / d) * strafe;
+          const rawZ = dz / d + (dx / d) * strafe;
+          const rLen = Math.hypot(rawX, rawZ) || 1;
+          const safe = this.nav.getSafeRetreatDir(u.x, u.z, rawX / rLen, rawZ / rLen, u.team);
+          const catMult = this.getTerrainMoveMultiplier(u, dt);
+          u.x += safe.x * u.def.speed * 0.95 * catMult * dt;
+          u.z += safe.z * u.def.speed * 0.95 * catMult * dt;
+          u.facing = lerpAngle(u.facing, Math.atan2(safe.x, safe.z), Math.min(1, dt * 12));
+          u.walkPhase += dt * 15 * catMult;
+          return;
+        }
       }
     }
 
@@ -2507,7 +2525,10 @@ export class BattleEngine {
         if (e.garrisonOutpostId) return Infinity;
         const dist = Math.hypot(e.x - u.x, e.z - u.z);
         let score = dist;
-        if (u.type === 'cat' && (e.type === 'rat' || e.type === 'ant')) score *= 0.6;
+        if (u.type === 'cat') {
+          if (e.type === 'rat' || e.type === 'ant') score *= 0.6;
+          else if (e.def.power >= 6) score *= 1.65; // Prefer nimble prey first when available, still attack giants if closest/alone!
+        }
         // Garrisoned Outpost defenders prioritize threatening siege units & foes rushing their tower base!
         if (garrisonOutpost) {
           const nearTower = Math.hypot(e.x - garrisonOutpost.x, e.z - garrisonOutpost.z) < 8.5;
@@ -3783,6 +3804,12 @@ export class BattleEngine {
   }
 
   updateAntForaging(u, dt, foragingCounts, antTotals) {
+    // Once battle is finished, drop corpses so surviving Ants join the victory celebration cleanly!
+    if (this.finished) {
+      if (u.carryingCorpseId || u.targetCorpseId) this.releaseAntFromCorpse(u);
+      return false;
+    }
+
     const teamNests = this.nests.filter((n) => n.alive && n.state === 'active' && n.team === u.team);
     if (teamNests.length === 0) {
       if (u.carryingCorpseId || u.targetCorpseId) this.releaseAntFromCorpse(u);
@@ -3791,7 +3818,9 @@ export class BattleEngine {
 
     // 1. Currently gripping & cooperatively hauling a corpse (from tiny Rats up to T-Rexes & Tanks!)
     if (u.carryingCorpseId) {
-      const corpse = this.corpses.find((c) => c.id === u.carryingCorpseId && !c.consumed && c.resurrectingForTeam === null);
+      const corpse = this.corpses.find(
+        (c) => c.id === u.carryingCorpseId && !c.consumed && c.resurrectingForTeam === null && (c.unreachableTimer || 0) <= 0
+      );
       if (!corpse || (corpse.requiredCarriers > 2 && antTotals[u.team] < corpse.requiredCarriers)) {
         this.releaseAntFromCorpse(u);
         return false;
@@ -3802,11 +3831,12 @@ export class BattleEngine {
       const totalSlots = Math.max(1, corpse.carrierIds.length);
       const gripAngle = (slotIdx / totalSlots) * Math.PI * 2 + corpse.id * 0.7;
       const gripR = corpse.radius * 0.72 + 0.32;
-      const gx = THREE.MathUtils.clamp(corpse.x + Math.cos(gripAngle) * gripR, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
-      const gz = THREE.MathUtils.clamp(corpse.z + Math.sin(gripAngle) * gripR, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
+      const rawGx = THREE.MathUtils.clamp(corpse.x + Math.cos(gripAngle) * gripR, -ARENA.HALF_W + 1.1, ARENA.HALF_W - 1.1);
+      const rawGz = THREE.MathUtils.clamp(corpse.z + Math.sin(gripAngle) * gripR, -ARENA.HALF_D + 1.1, ARENA.HALF_D - 1.1);
+      const safeGrip = this.terrain.length > 0 ? this.pushPointOutOfSolidTerrain(rawGx, rawGz, u.def.radius) : { x: rawGx, z: rawGz };
 
-      u.x = THREE.MathUtils.lerp(u.x, gx, Math.min(1, dt * 14));
-      u.z = THREE.MathUtils.lerp(u.z, gz, Math.min(1, dt * 14));
+      u.x = THREE.MathUtils.lerp(u.x, safeGrip.x, Math.min(1, dt * 14));
+      u.z = THREE.MathUtils.lerp(u.z, safeGrip.z, Math.min(1, dt * 14));
       u.facing = lerpAngle(u.facing, Math.atan2(nest.x - corpse.x, nest.z - corpse.z), Math.min(1, dt * 10));
       u.walkPhase += dt * 15;
       return true;
@@ -3819,6 +3849,7 @@ export class BattleEngine {
           c.id === u.targetCorpseId &&
           !c.consumed &&
           c.resurrectingForTeam === null &&
+          (c.unreachableTimer || 0) <= 0 &&
           (c.carrierTeam === null || c.carrierTeam === u.team)
       );
       if (!corpse || (corpse.requiredCarriers > 2 && antTotals[u.team] < corpse.requiredCarriers)) {
@@ -3859,7 +3890,7 @@ export class BattleEngine {
       let bestCorpse = null;
       let bestScore = Infinity;
       for (const c of this.corpses) {
-        if (c.consumed || c.resurrectingForTeam !== null || c.biomass <= 0) continue;
+        if (c.consumed || c.resurrectingForTeam !== null || c.biomass <= 0 || (c.unreachableTimer || 0) > 0) continue;
         if (c.team === u.team) continue;
         if (c.carrierTeam !== null && c.carrierTeam !== u.team) continue;
 
@@ -4468,6 +4499,13 @@ export class BattleEngine {
       carrierIds: [],
       claimerIds: [],
       carrierTeam: null,
+      haulStuckTimer: 0,
+      haulAnchorX: u.x,
+      haulAnchorZ: u.z,
+      haulDetourTimer: 0,
+      haulDetourSign: Math.random() > 0.5 ? 1 : -1,
+      haulDetourTries: 0,
+      unreachableTimer: 0,
       mesh,
       tumble: 0,
       tumbleAxis: Math.random() > 0.5 ? 1 : -1,
@@ -4505,6 +4543,8 @@ export class BattleEngine {
 
       c.age += dt;
       c.tumble = Math.min(1, c.tumble + dt * 4.2);
+      c.unreachableTimer = Math.max(0, (c.unreachableTimer || 0) - dt);
+      c.haulDetourTimer = Math.max(0, (c.haulDetourTimer || 0) - dt);
 
       // Prune any dead or detached carriers/claimers
       for (let k = c.carrierIds.length - 1; k >= 0; k--) {
@@ -4522,16 +4562,28 @@ export class BattleEngine {
       }
 
       // Cooperative Heavy Hauling: once enough Ants latch onto the corpse (up to 10 for a Tank!),
-      // they lift and march it straight back to their nearest Ant Hill together!
+      // they lift and march it cleanly around Walls/Lakes/Forts straight back to their nearest Ant Hill!
       const minLift = c.requiredCarriers <= 2 ? 1 : c.requiredCarriers;
       let beingHauled = false;
-      if (c.carrierIds.length >= minLift && c.carrierTeam) {
+      if (!this.finished && c.unreachableTimer <= 0 && c.carrierIds.length >= minLift && c.carrierTeam) {
         const teamNests = this.nests.filter((n) => n.alive && n.state === 'active' && n.team === c.carrierTeam);
         if (teamNests.length > 0) {
           beingHauled = true;
           const nest = findNearest(teamNests, c.x, c.z);
-          const dist = Math.hypot(nest.x - c.x, nest.z - c.z);
-          const steer = this.nav.getPointSteer(c.x, c.z, nest.x, nest.z);
+          const ndx = nest.x - c.x;
+          const ndz = nest.z - c.z;
+          const dist = Math.hypot(ndx, ndz) || 0.001;
+
+          let steer;
+          if (c.haulDetourTimer > 0) {
+            // Swing cleanly perpendicular around the blocking Stone Wall / Fort / Lake corner!
+            const px = (-ndz / dist) * c.haulDetourSign;
+            const pz = (ndx / dist) * c.haulDetourSign;
+            steer = this.nav.getSafeRetreatDir(c.x, c.z, px, pz, null);
+          } else {
+            steer = this.nav.getPointSteer(c.x, c.z, nest.x, nest.z);
+          }
+
           const crewRatio = Math.min(1.25, c.carrierIds.length / Math.max(1, c.requiredCarriers));
           const baseHaul =
             c.type === 'tank' ? 2.15 :
@@ -4539,10 +4591,73 @@ export class BattleEngine {
             c.requiredCarriers >= 4 ? 2.85 : 3.55;
           const haulSpeed = baseHaul * (0.78 + crewRatio * 0.25);
 
-          c.x = THREE.MathUtils.clamp(c.x + steer.x * haulSpeed * dt, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
-          c.z = THREE.MathUtils.clamp(c.z + steer.z * haulSpeed * dt, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
+          let nextX = THREE.MathUtils.clamp(c.x + steer.x * haulSpeed * dt, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
+          let nextZ = THREE.MathUtils.clamp(c.z + steer.z * haulSpeed * dt, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
 
-          if (dist < nest.radius + c.radius * 0.6 + 0.95) {
+          // Push hauled corpses smoothly outside solid Walls, Lakes, Forts, Outposts & Trees with corner-sliding!
+          if (this.terrain.length > 0) {
+            const haulRad = Math.min(0.85, c.radius * 0.72);
+            for (let ti = 0; ti < this.terrain.length; ti++) {
+              const obs = this.terrain[ti];
+              if (!obs.alive || obs.type === 'mud') continue;
+              const minD = obs.radius + haulRad + 0.14;
+              const odx = nextX - obs.x;
+              const odz = nextZ - obs.z;
+              const dSq = odx * odx + odz * odz;
+              if (dSq < minD * minD && dSq > 0.00001) {
+                const od = Math.sqrt(dSq);
+                const onx = odx / od;
+                const onz = odz / od;
+                nextX = THREE.MathUtils.clamp(obs.x + onx * minD, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
+                nextZ = THREE.MathUtils.clamp(obs.z + onz * minD, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
+                // Tangent slide toward the nest side of the obstacle so corpses round wall ends cleanly!
+                const tx = -onz;
+                const tz = onx;
+                const tDot = (ndx / dist) * tx + (ndz / dist) * tz;
+                const slideSign = Math.abs(tDot) > 0.08 ? Math.sign(tDot) : c.haulDetourSign;
+                nextX = THREE.MathUtils.clamp(nextX + tx * slideSign * haulSpeed * 0.7 * dt, -ARENA.HALF_W + 1.2, ARENA.HALF_W - 1.2);
+                nextZ = THREE.MathUtils.clamp(nextZ + tz * slideSign * haulSpeed * 0.7 * dt, -ARENA.HALF_D + 1.2, ARENA.HALF_D - 1.2);
+              }
+            }
+          }
+
+          c.x = nextX;
+          c.z = nextZ;
+
+          // Haul Progress Watchdog: detect wall-corner jams and swing around (or drop truly unreachable corpses!)
+          if (Math.hypot(c.x - c.haulAnchorX, c.z - c.haulAnchorZ) >= 1.05) {
+            c.haulAnchorX = c.x;
+            c.haulAnchorZ = c.z;
+            c.haulStuckTimer = 0;
+            c.haulDetourTries = 0;
+          } else {
+            c.haulStuckTimer += dt;
+            if (c.haulStuckTimer >= 1.1) {
+              c.haulStuckTimer = 0;
+              c.haulAnchorX = c.x;
+              c.haulAnchorZ = c.z;
+              c.haulDetourTries = (c.haulDetourTries || 0) + 1;
+              if (c.haulDetourTries <= 2) {
+                c.haulDetourSign = c.haulDetourTries === 1 ? c.haulDetourSign : -c.haulDetourSign;
+                c.haulDetourTimer = 1.45;
+              } else {
+                // Truly blocked off from all Ant Hills — release ants cleanly so they never get stuck!
+                c.unreachableTimer = 8.0;
+                c.haulDetourTries = 0;
+                for (let ui = 0; ui < this.units.length; ui++) {
+                  const ant = this.units[ui];
+                  if (ant.carryingCorpseId === c.id) ant.carryingCorpseId = null;
+                  if (ant.targetCorpseId === c.id) ant.targetCorpseId = null;
+                }
+                c.carrierIds.length = 0;
+                c.claimerIds.length = 0;
+                c.carrierTeam = null;
+                beingHauled = false;
+              }
+            }
+          }
+
+          if (beingHauled && Math.hypot(nest.x - c.x, nest.z - c.z) < nest.radius + c.radius * 0.6 + 0.95) {
             this.deliverCorpseToNest(c, nest);
             this.corpses.splice(i, 1);
             continue;

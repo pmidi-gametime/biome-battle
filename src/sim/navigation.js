@@ -919,7 +919,8 @@ export class TerrainNavigator {
       const cz = Math.sin(ang);
       const pNear = this.getSpotPenalty(x + cx * 1.6, z + cz * 1.6);
       const pFar = this.getSpotPenalty(x + cx * 3.2, z + cz * 3.2);
-      const score = Math.cos(offset) * 11 - pNear * 1.2 - pFar * 0.65;
+      const pLong = this.getSpotPenalty(x + cx * 5.0, z + cz * 5.0);
+      const score = Math.cos(offset) * 11.5 - pNear * 1.25 - pFar * 0.72 - pLong * 0.35;
       if (score > bestScore) {
         bestScore = score;
         bestX = cx;
