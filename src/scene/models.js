@@ -1058,76 +1058,314 @@ export function createUnitModel(type, teamId) {
     parts.weapon = weaponGroup;
     parts.pilotFlame = pilotFlame;
   } else if (type === 'tank') {
-    const base = makeBaseRing(1.62, teamId);
+    const base = makeBaseRing(1.64, teamId);
     root.add(base);
     parts.baseRing = base;
 
-    const hullMat = toyMat(0x5c6e52, 0.45, 0.22);
-    const trackMat = toyMat(0x2c3036, 0.72, 0.1);
-    const wheelMat = toyMat(0x4b525c, 0.5, 0.25);
+    const hullMat = toyMat(0x5c734b, 0.48, 0.24);
+    const hullDarkMat = toyMat(0x435436, 0.54, 0.22);
+    const trackMat = toyMat(0x25292e, 0.78, 0.08);
+    const treadRibMat = toyMat(0x3a4048, 0.62, 0.22);
+    const wheelRimMat = toyMat(0x4d5e41, 0.5, 0.22);
+    const steelMat = toyMat(0x3e454f, 0.36, 0.52);
+    const hubMat = toyMat(0x8c96a0, 0.34, 0.58);
+    const woodMat = toyMat(0x87623d, 0.68, 0.04);
+    const headlightMat = new THREE.MeshBasicMaterial({ color: 0xfff0b3 });
+    const slitMat = toyMat(0x16191e, 0.25, 0.3);
 
-    // Twin rounded track pods
+    // --- DETAILED CATERPILLAR TRACK PODS (Left & Right) ---
     for (const side of [-1, 1]) {
-      const track = new THREE.Mesh(GEO.box, trackMat);
-      track.scale.set(0.54, 0.62, 2.55);
-      track.position.set(side * 0.92, 0.38, 0);
-      body.add(track);
+      const sx = side * 0.94;
 
-      for (const wz of [-0.9, -0.3, 0.3, 0.9]) {
-        const wheel = new THREE.Mesh(GEO.cyl, wheelMat);
+      // Main track belt loop + rounded front/rear sprocket ends
+      const trackBody = new THREE.Mesh(GEO.box, trackMat);
+      trackBody.scale.set(0.5, 0.54, 2.15);
+      trackBody.position.set(sx, 0.34, 0);
+      body.add(trackBody);
+
+      for (const endZ of [-1.06, 1.06]) {
+        const endRoll = new THREE.Mesh(GEO.cyl, trackMat);
+        endRoll.rotation.z = Math.PI / 2;
+        endRoll.scale.set(0.27, 0.5, 0.27);
+        endRoll.position.set(sx, 0.35, endZ);
+        body.add(endRoll);
+
+        // Front drive sprocket / rear idler wheel with metallic hub
+        const sprocket = new THREE.Mesh(GEO.cyl, steelMat);
+        sprocket.rotation.z = Math.PI / 2;
+        sprocket.scale.set(0.2, 0.54, 0.2);
+        sprocket.position.set(sx, 0.37, endZ);
+        body.add(sprocket);
+
+        const sHub = new THREE.Mesh(GEO.cyl, hubMat);
+        sHub.rotation.z = Math.PI / 2;
+        sHub.scale.set(0.085, 0.57, 0.085);
+        sHub.position.set(sx, 0.37, endZ);
+        body.add(sHub);
+      }
+
+      // 4 recessed road wheels with olive rims + steel hubs
+      for (const wz of [-0.72, -0.24, 0.24, 0.72]) {
+        const wheel = new THREE.Mesh(GEO.cyl, wheelRimMat);
         wheel.rotation.z = Math.PI / 2;
-        wheel.scale.set(0.24, 0.6, 0.24);
-        wheel.position.set(side * 0.92, 0.32, wz);
+        wheel.scale.set(0.21, 0.54, 0.21);
+        wheel.position.set(sx, 0.28, wz);
         body.add(wheel);
+
+        const hub = new THREE.Mesh(GEO.cyl, hubMat);
+        hub.rotation.z = Math.PI / 2;
+        hub.scale.set(0.085, 0.57, 0.085);
+        hub.position.set(sx, 0.28, wz);
+        body.add(hub);
+      }
+
+      // Armored upper mudguard fenders + side armor skirt with team stripe
+      const fender = new THREE.Mesh(GEO.box, hullDarkMat);
+      fender.scale.set(0.58, 0.1, 2.58);
+      fender.position.set(sx, 0.67, 0);
+      body.add(fender);
+
+      const frontFlap = new THREE.Mesh(GEO.box, hullDarkMat);
+      frontFlap.scale.set(0.56, 0.18, 0.12);
+      frontFlap.position.set(sx, 0.59, 1.32);
+      frontFlap.rotation.x = -0.32;
+      body.add(frontFlap);
+
+      const sideSkirt = new THREE.Mesh(GEO.box, hullMat);
+      sideSkirt.scale.set(0.07, 0.22, 2.24);
+      sideSkirt.position.set(side * 1.22, 0.55, 0);
+      body.add(sideSkirt);
+
+      // Subtle team-colored armor marking stripe along the side skirt
+      const skirtStripe = new THREE.Mesh(GEO.box, teamMat);
+      skirtStripe.scale.set(0.085, 0.075, 0.85);
+      skirtStripe.position.set(side * 1.22, 0.56, 0.35);
+      body.add(skirtStripe);
+    }
+
+    // --- SCULPTED ARMORED HULL ---
+    const lowerHull = new THREE.Mesh(GEO.box, hullDarkMat);
+    lowerHull.scale.set(1.42, 0.46, 2.34);
+    lowerHull.position.set(0, 0.54, 0);
+    body.add(lowerHull);
+
+    const upperHull = new THREE.Mesh(GEO.box, hullMat);
+    upperHull.scale.set(1.56, 0.42, 2.02);
+    upperHull.position.set(0, 0.88, -0.06);
+    body.add(upperHull);
+
+    // Sloped front glacis armor plate
+    const glacis = new THREE.Mesh(GEO.box, hullMat);
+    glacis.scale.set(1.54, 0.34, 0.72);
+    glacis.position.set(0, 0.78, 1.04);
+    glacis.rotation.x = 0.52;
+    body.add(glacis);
+
+    // Team armor badge plate on front glacis
+    const glacisBadge = new THREE.Mesh(GEO.box, teamMat);
+    glacisBadge.scale.set(0.56, 0.06, 0.34);
+    glacisBadge.position.set(0, 0.9, 1.08);
+    glacisBadge.rotation.x = 0.52;
+    body.add(glacisBadge);
+
+    // Driver armored viewport visor + bow hull machine gun
+    const driverVisor = new THREE.Mesh(GEO.box, hullDarkMat);
+    driverVisor.scale.set(0.36, 0.12, 0.16);
+    driverVisor.position.set(-0.38, 1.02, 0.92);
+    body.add(driverVisor);
+
+    const visorSlit = new THREE.Mesh(GEO.box, slitMat);
+    visorSlit.scale.set(0.28, 0.045, 0.17);
+    visorSlit.position.set(-0.38, 1.02, 0.93);
+    body.add(visorSlit);
+
+    const bowMount = new THREE.Mesh(GEO.sphereLow, steelMat);
+    bowMount.scale.set(0.11, 0.11, 0.11);
+    bowMount.position.set(0.42, 0.9, 1.14);
+    body.add(bowMount);
+
+    const bowMg = new THREE.Mesh(GEO.cyl, steelMat);
+    bowMg.rotation.x = Math.PI / 2;
+    bowMg.scale.set(0.032, 0.38, 0.032);
+    bowMg.position.set(0.42, 0.9, 1.32);
+    body.add(bowMg);
+
+    // Twin warm glowing front headlights + steel tow hooks
+    for (const side of [-1, 1]) {
+      const lampHousing = new THREE.Mesh(GEO.cyl, hullDarkMat);
+      lampHousing.rotation.x = Math.PI / 2;
+      lampHousing.scale.set(0.095, 0.14, 0.095);
+      lampHousing.position.set(side * 0.88, 0.8, 1.12);
+      body.add(lampHousing);
+
+      const lampLens = new THREE.Mesh(GEO.sphereLow, headlightMat);
+      lampLens.scale.set(0.075, 0.075, 0.04);
+      lampLens.position.set(side * 0.88, 0.8, 1.19);
+      lampLens.userData.noShadow = true;
+      body.add(lampLens);
+
+      const towHook = new THREE.Mesh(GEO.torus, steelMat);
+      towHook.scale.set(0.07, 0.07, 0.07);
+      towHook.position.set(side * 0.54, 0.54, 1.32);
+      body.add(towHook);
+    }
+
+    // Rear engine louvers, exhaust pipes & twin strapped reserve fuel drums!
+    for (const side of [-0.36, 0.36]) {
+      const grill = new THREE.Mesh(GEO.box, slitMat);
+      grill.scale.set(0.52, 0.05, 0.44);
+      grill.position.set(side, 1.1, -0.78);
+      body.add(grill);
+
+      const exhaust = new THREE.Mesh(GEO.cyl, treadRibMat);
+      exhaust.rotation.x = Math.PI / 2;
+      exhaust.scale.set(0.07, 0.34, 0.07);
+      exhaust.position.set(side * 1.3, 0.82, -1.16);
+      body.add(exhaust);
+
+      const fuelDrum = new THREE.Mesh(GEO.cyl, hullDarkMat);
+      fuelDrum.rotation.z = Math.PI / 2;
+      fuelDrum.scale.set(0.16, 0.54, 0.16);
+      fuelDrum.position.set(side * 1.18, 0.92, -1.24);
+      body.add(fuelDrum);
+    }
+
+    // Side wooden stowage crate on left fender
+    const stowCrate = new THREE.Mesh(GEO.box, woodMat);
+    stowCrate.scale.set(0.32, 0.22, 0.56);
+    stowCrate.position.set(-0.96, 0.83, -0.42);
+    body.add(stowCrate);
+
+    // --- INDEPENDENTLY ROTATING CAST-ARMOR TURRET ---
+    const turret = new THREE.Group();
+    turret.position.set(0, 1.12, -0.02);
+    body.add(turret);
+
+    // Turret collar ring
+    const turretRing = new THREE.Mesh(GEO.cyl, hullDarkMat);
+    turretRing.scale.set(0.76, 0.12, 0.76);
+    turretRing.position.y = 0.04;
+    turret.add(turretRing);
+
+    // Sculpted cast-steel turret body + rear bustle stowage box
+    const turretCore = new THREE.Mesh(GEO.sphere, hullMat);
+    turretCore.scale.set(0.76, 0.44, 0.84);
+    turretCore.position.set(0, 0.28, 0.02);
+    turret.add(turretCore);
+
+    const turretTop = new THREE.Mesh(GEO.cyl, hullMat);
+    turretTop.scale.set(0.62, 0.18, 0.68);
+    turretTop.position.set(0, 0.48, -0.02);
+    turret.add(turretTop);
+
+    const bustle = new THREE.Mesh(GEO.box, hullDarkMat);
+    bustle.scale.set(0.84, 0.36, 0.48);
+    bustle.position.set(0, 0.34, -0.74);
+    turret.add(bustle);
+
+    // Side turret team emblems + smoke grenade dischargers!
+    for (const side of [-1, 1]) {
+      const emblem = new THREE.Mesh(GEO.box, teamMat);
+      emblem.scale.set(0.08, 0.2, 0.44);
+      emblem.position.set(side * 0.72, 0.32, -0.04);
+      emblem.rotation.z = -side * 0.18;
+      turret.add(emblem);
+
+      for (const gz of [0.22, 0.36]) {
+        const smokeTube = new THREE.Mesh(GEO.cyl, steelMat);
+        smokeTube.scale.set(0.042, 0.18, 0.042);
+        smokeTube.position.set(side * 0.72, 0.38, gz);
+        smokeTube.rotation.z = -side * 0.55;
+        smokeTube.rotation.x = 0.4;
+        turret.add(smokeTube);
       }
     }
 
-    // Chunky hull + team armor plates
-    const hull = new THREE.Mesh(GEO.box, hullMat);
-    hull.scale.set(1.62, 0.72, 2.28);
-    hull.position.set(0, 0.66, 0);
-    body.add(hull);
+    // Commander's raised cupola + team hatch cover + roof pintle machine gun
+    const cupola = new THREE.Mesh(GEO.cyl, hullDarkMat);
+    cupola.scale.set(0.28, 0.16, 0.28);
+    cupola.position.set(-0.2, 0.62, -0.14);
+    turret.add(cupola);
 
-    const glacis = new THREE.Mesh(GEO.box, teamMat);
-    glacis.scale.set(1.52, 0.22, 0.65);
-    glacis.position.set(0, 0.96, 0.78);
-    glacis.rotation.x = 0.28;
-    body.add(glacis);
+    const hatchLid = new THREE.Mesh(GEO.cyl, teamMat);
+    hatchLid.scale.set(0.24, 0.06, 0.24);
+    hatchLid.position.set(-0.2, 0.72, -0.14);
+    turret.add(hatchLid);
 
-    // Independently Rotating Rounded Turret + Cannon Barrel!
-    const turret = new THREE.Group();
-    turret.position.set(0, 1.15, -0.05);
-    body.add(turret);
+    // Roof-mounted pintle MG on cupola
+    const mgPost = new THREE.Mesh(GEO.cyl, steelMat);
+    mgPost.scale.set(0.025, 0.18, 0.025);
+    mgPost.position.set(0.24, 0.64, 0.04);
+    turret.add(mgPost);
 
-    const turretDome = new THREE.Mesh(GEO.sphere, hullMat);
-    turretDome.scale.set(0.76, 0.48, 0.86);
-    turretDome.position.y = 0.22;
-    turret.add(turretDome);
+    const mgBody = new THREE.Mesh(GEO.box, steelMat);
+    mgBody.scale.set(0.08, 0.09, 0.26);
+    mgBody.position.set(0.24, 0.75, 0.12);
+    turret.add(mgBody);
 
-    const hatch = new THREE.Mesh(GEO.cyl, teamMat);
-    hatch.scale.set(0.32, 0.14, 0.32);
-    hatch.position.set(0, 0.66, -0.1);
-    turret.add(hatch);
+    const mgBarrel = new THREE.Mesh(GEO.cyl, steelMat);
+    mgBarrel.rotation.x = Math.PI / 2;
+    mgBarrel.scale.set(0.022, 0.42, 0.022);
+    mgBarrel.position.set(0.24, 0.76, 0.42);
+    turret.add(mgBarrel);
 
+    // Slender whip radio antenna with tiny team pennant
+    const antenna = new THREE.Mesh(GEO.cyl, steelMat);
+    antenna.scale.set(0.014, 1.05, 0.014);
+    antenna.position.set(0.38, 1.02, -0.68);
+    antenna.rotation.x = -0.12;
+    turret.add(antenna);
+
+    const pennant = new THREE.Mesh(GEO.box, teamMat);
+    pennant.scale.set(0.02, 0.12, 0.22);
+    pennant.position.set(0.38, 1.46, -0.84);
+    turret.add(pennant);
+
+    // Heavy Armored Gun Mantlet
+    const mantlet = new THREE.Mesh(GEO.box, hullDarkMat);
+    mantlet.scale.set(0.62, 0.34, 0.32);
+    mantlet.position.set(0, 0.32, 0.72);
+    turret.add(mantlet);
+
+    // Recoiling Main Cannon Barrel Group (bore evacuator + slotted muzzle brake + muzzle flash!)
     const barrelGroup = new THREE.Group();
-    barrelGroup.position.set(0, 0.26, 0.62);
+    barrelGroup.position.set(0, 0.32, 0.62);
     turret.add(barrelGroup);
 
-    const barrel = new THREE.Mesh(GEO.cyl, wheelMat);
+    const barrelCollar = new THREE.Mesh(GEO.cyl, hullMat);
+    barrelCollar.rotation.x = Math.PI / 2;
+    barrelCollar.scale.set(0.14, 0.32, 0.14);
+    barrelCollar.position.z = 0.26;
+    barrelGroup.add(barrelCollar);
+
+    const barrel = new THREE.Mesh(GEO.cyl, steelMat);
     barrel.rotation.x = Math.PI / 2;
-    barrel.scale.set(0.11, 1.65, 0.11);
-    barrel.position.z = 0.72;
+    barrel.scale.set(0.095, 1.72, 0.095);
+    barrel.position.z = 0.88;
     barrelGroup.add(barrel);
 
-    const muzzleBrake = new THREE.Mesh(GEO.cyl, trackMat);
-    muzzleBrake.rotation.x = Math.PI / 2;
-    muzzleBrake.scale.set(0.16, 0.24, 0.16);
-    muzzleBrake.position.z = 1.54;
+    // Mid-barrel bore evacuator / fume extractor bulge
+    const evacuator = new THREE.Mesh(GEO.cyl, hullDarkMat);
+    evacuator.rotation.x = Math.PI / 2;
+    evacuator.scale.set(0.135, 0.34, 0.135);
+    evacuator.position.z = 0.96;
+    barrelGroup.add(evacuator);
+
+    // Heavy slotted muzzle brake
+    const muzzleBrake = new THREE.Mesh(GEO.box, trackMat);
+    muzzleBrake.scale.set(0.24, 0.21, 0.3);
+    muzzleBrake.position.z = 1.72;
     barrelGroup.add(muzzleBrake);
 
+    const muzzleTip = new THREE.Mesh(GEO.cyl, slitMat);
+    muzzleTip.rotation.x = Math.PI / 2;
+    muzzleTip.scale.set(0.08, 0.06, 0.08);
+    muzzleTip.position.z = 1.87;
+    barrelGroup.add(muzzleTip);
+
     const muzzleFlash = new THREE.Mesh(GEO.sphereLow, new THREE.MeshBasicMaterial({ color: 0xffc847 }));
-    muzzleFlash.scale.set(0.45, 0.45, 0.62);
-    muzzleFlash.position.z = 1.82;
+    muzzleFlash.scale.set(0.48, 0.48, 0.66);
+    muzzleFlash.position.z = 2.04;
     muzzleFlash.visible = false;
     muzzleFlash.userData.noShadow = true;
     barrelGroup.add(muzzleFlash);

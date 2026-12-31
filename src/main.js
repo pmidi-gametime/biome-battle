@@ -33,9 +33,13 @@ let ui = null;
 const engine = new BattleEngine(scene, effects);
 const instantReplay = new InstantReplayManager(scene, engine, effects);
 
-effects.onVfxEvent = (kind, args) => instantReplay.recordVfx(kind, args);
+const INSTANT_REPLAY_ENABLED = false; // Slow-mo instant replay disabled for now
+
+effects.onVfxEvent = (kind, args) => {
+  if (INSTANT_REPLAY_ENABLED) instantReplay.recordVfx(kind, args);
+};
 engine.onSpectacularEvent = (ev) => {
-  if (phase === 'battle' && director.preset === 'auto') {
+  if (INSTANT_REPLAY_ENABLED && phase === 'battle' && director.preset === 'auto') {
     instantReplay.notifySpectacular(ev);
   }
 };
@@ -581,7 +585,7 @@ function animate(now) {
 
   const simDt = phase === 'battle' ? rawDt * BATTLE_SIM_SPEED : rawDt;
 
-  if (phase === 'battle' && instantReplay.active) {
+  if (INSTANT_REPLAY_ENABLED && phase === 'battle' && instantReplay.active) {
     const stillPlaying = instantReplay.updateReplay(rawDt);
     const replayProgress = Math.min(1, instantReplay.replayWallElapsed / Math.max(0.1, instantReplay.replayWallDuration));
     director.updateInstantReplay(rawDt, replayProgress);
@@ -591,7 +595,7 @@ function animate(now) {
     }
   } else {
     engine.update(simDt);
-    if (phase === 'battle') {
+    if (INSTANT_REPLAY_ENABLED && phase === 'battle') {
       instantReplay.recordFrame(simDt);
       const allowReplay = director.preset === 'auto' && victoryDelayTimer < 0.8;
       if (instantReplay.maybeStartReplay(rawDt, allowReplay)) {
