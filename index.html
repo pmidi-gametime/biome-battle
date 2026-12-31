@@ -13,8 +13,30 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div id="viewport">
+  <div id="viewport" class="intro-active">
     <canvas id="game-canvas"></canvas>
+
+    <!-- FULL-BLEED INTRO / TITLE SCREEN (Transparent top-center logo + bottom-center PLAY button) -->
+    <section id="intro-screen" class="intro-screen" aria-label="Biome Battles Title Screen">
+      <img
+        class="intro-backdrop"
+        src="./assets/img/intro_backdrop.jpg"
+        alt="Biome Battles Toy-Box Battlefield"
+        draggable="false"
+      />
+      <img
+        class="intro-logo"
+        src="./assets/img/biome_battles_logo.png"
+        alt="BIOME BATTLES"
+        draggable="false"
+      />
+      <button id="btn-intro-play" class="intro-play-btn" type="button" aria-label="Play Biome Battles">
+        <span class="intro-play-label">PLAY</span>
+        <svg class="intro-play-tri" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M6.5 4.2c0-1.15 1.25-1.85 2.22-1.26l11.6 7.05c.94.57.94 1.95 0 2.52l-11.6 7.05c-.97.59-2.22-.11-2.22-1.26V4.2z" fill="currentColor" />
+        </svg>
+      </button>
+    </section>
 
     <!-- SUBTLE CINEMA LETTERBOX BARS & INSTANT REPLAY PILL (Active only during 2-3s Auto Cam Instant Replays) -->
     <div id="cinema-bars" class="cinema-bars" aria-hidden="true">

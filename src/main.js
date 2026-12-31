@@ -50,6 +50,7 @@ function cancelInstantReplay() {
 
 // --- PLANNING STATE & BATTLE-DRAW BRUSH ---
 const BATTLE_SIM_SPEED = 0.4;
+let introActive = true;
 let phase = 'plan'; // 'plan' | 'battle'
 let victoryDelayTimer = 0;
 let isDrawing = false;
@@ -195,7 +196,17 @@ function newBattle() {
 
 const unitThumbnails = generateUnitThumbnails(200);
 
+function enterGameFromIntro() {
+  if (!introActive) return;
+  introActive = false;
+  sound.unlock();
+  music.setMode('menu');
+  sound.playPaint(1.15);
+  ui.dismissIntro();
+}
+
 ui = new UIController({
+  onStartFromIntro: () => enterGameFromIntro(),
   onToggleMute: (m) => sound.setMuted(m),
   onToggleMusic: (enabled) => music.setEnabled(enabled),
   onRequestStartBattle: () => requestStartBattle(),
@@ -482,8 +493,15 @@ canvas.addEventListener('pointerleave', () => {
   if (!isDrawing) diorama.updateBrushCursor(false);
 });
 
-// Keyboard shortcuts (Space = Auto <-> Full Wide, 1-3 = Battle Cameras, WASD/Arrows = Pan, Space+Drag = Setup Pan, Cmd/Ctrl+Z = Undo)
+// Keyboard shortcuts (Enter/Space on intro starts setup; Space = Auto <-> Full Wide in battle, 1-3 = Battle Cameras, WASD/Arrows = Pan, Space+Drag = Setup Pan, Cmd/Ctrl+Z = Undo)
 window.addEventListener('keydown', (e) => {
+  if (introActive) {
+    if (e.code === 'Enter' || e.code === 'Space') {
+      e.preventDefault();
+      enterGameFromIntro();
+    }
+    return;
+  }
   const k = e.key.toLowerCase();
   if (phase === 'battle') {
     if (e.code === 'Space') {

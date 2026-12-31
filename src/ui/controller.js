@@ -49,6 +49,9 @@ export class UIController {
     this.musicEnabled = true;
 
     this.el = {
+      viewport: document.getElementById('viewport'),
+      introScreen: document.getElementById('intro-screen'),
+      btnIntroPlay: document.getElementById('btn-intro-play'),
       canvas: document.getElementById('game-canvas'),
       btnMute: document.getElementById('btn-mute'),
       btnMusic: document.getElementById('btn-music'),
@@ -269,7 +272,22 @@ export class UIController {
     });
   }
 
+  dismissIntro() {
+    if (!this.el.introScreen || this.el.introScreen.classList.contains('hidden')) return;
+    if (this.el.viewport) this.el.viewport.classList.remove('intro-active');
+    this.el.introScreen.classList.add('intro-exit');
+    setTimeout(() => {
+      if (this.el.introScreen) this.el.introScreen.classList.add('hidden');
+    }, 390);
+  }
+
   bindEvents() {
+    if (this.el.btnIntroPlay) {
+      this.el.btnIntroPlay.addEventListener('click', () => {
+        if (this.cb.onStartFromIntro) this.cb.onStartFromIntro();
+      });
+    }
+
     this.el.btnMute.addEventListener('click', () => {
       this.muted = !this.muted;
       this.el.btnMute.textContent = this.muted ? '🔇' : '🔊';

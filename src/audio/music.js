@@ -14,7 +14,7 @@ export class MusicManager {
       },
       battle: {
         audio: this._createAudio('./assets/audio/battle_bustin_loose.mp3'),
-        targetVolume: 0.26,
+        targetVolume: 0.155,
       },
     };
 
