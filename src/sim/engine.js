@@ -4510,10 +4510,10 @@ export class BattleEngine {
       this.effects.spawnHitPuff(target.x, ty + target.def.height * 0.5, target.z, 0xfff2dc, 3);
     }
 
-    // Volatile WWII Flamethrower Fuel Tank Rupture: exact 1-in-20 (5%) chance to explode whenever hit!
+    // Volatile WWII Flamethrower Fuel Tank Rupture: exact 1-in-20 (5%) chance to explode on any hit
+    // (including hits from a nearby fuel blast — no automatic chain-reaction on death!)
     if (
       target.type === 'flamethrower' &&
-      target.hp > 0 &&
       !target.fuelExploded &&
       attacker
     ) {
@@ -4629,12 +4629,6 @@ export class BattleEngine {
     if (u.type === 'terminator') {
       this.effects.spawnArcaneExplosion(u.x, u.z, 2.8);
       this.recordDrama(u.x, u.z, 'Murderbot Terminated!', 3.45);
-    }
-
-    // WWII Flamethrower volatile fuel tank explodes on death (if not already ruptured by an incoming hit)!
-    if (u.type === 'flamethrower' && !u.fuelExploded) {
-      u.fuelExploded = true;
-      this.detonateFuelTank(u, attacker, 3.0, 28);
     }
 
     // Tank blows up in a massive ammo-rack explosion, damaging & launching nearby units!
