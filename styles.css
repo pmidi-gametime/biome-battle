@@ -157,6 +157,25 @@ html, body {
   transform: scale(1.06);
 }
 
+.icon-pill.is-off {
+  opacity: 0.56;
+  filter: grayscale(0.85);
+}
+
+.music-pill.is-off {
+  position: relative;
+}
+
+.music-pill.is-off::after {
+  content: '';
+  position: absolute;
+  width: 22px;
+  height: 2.5px;
+  background: #e13b4b;
+  border-radius: 2px;
+  transform: rotate(-42deg);
+}
+
 /* --- SETUP BALANCE PILL --- */
 .setup-balance-hud {
   position: absolute;

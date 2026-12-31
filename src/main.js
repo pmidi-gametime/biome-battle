@@ -4,6 +4,7 @@ import { generateRandomTerrainLayout } from './config/terrainGenerator.js';
 import { createPlainsDiorama } from './scene/diorama.js';
 import { generateUnitThumbnails } from './scene/thumbnails.js';
 import { EffectsManager, SoundSynth } from './sim/effects.js';
+import { MusicManager } from './audio/music.js';
 import { BattleEngine, MAX_TOTAL_UNITS } from './sim/engine.js';
 import { InstantReplayManager } from './sim/replay.js';
 import { CameraDirector } from './camera/director.js';
@@ -24,6 +25,7 @@ const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerH
 
 const diorama = createPlainsDiorama(scene);
 const sound = new SoundSynth();
+const music = new MusicManager();
 const effects = new EffectsManager(scene, sound);
 const director = new CameraDirector(camera);
 
@@ -64,6 +66,7 @@ function setPhase(nextPhase) {
   director.setMode(nextPhase);
   ui.setPhase(nextPhase);
   ui.updateCounts(engine.getTeamCounts());
+  music.setMode(nextPhase === 'battle' ? 'battle' : 'menu');
 }
 
 function loadPreset(preset) {
@@ -194,6 +197,7 @@ const unitThumbnails = generateUnitThumbnails(200);
 
 ui = new UIController({
   onToggleMute: (m) => sound.setMuted(m),
+  onToggleMusic: (enabled) => music.setEnabled(enabled),
   onRequestStartBattle: () => requestStartBattle(),
   onLoadPreset: (preset) => {
     sound.unlock();

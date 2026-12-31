@@ -3113,6 +3113,7 @@ export class BattleEngine {
           else {
             const mult = u.def.multipliers[target.type] || 1;
             this.damageUnit(target, u.def.damage * mult, u, nx, nz, u.def.knockback);
+            this.effects.sound.playMeleeHit(true);
           }
         }
         return;
@@ -3195,6 +3196,7 @@ export class BattleEngine {
         u.jetpackCooldown = 5.4 + Math.random() * 1.4;
         this.effects.spawnRingPulse(u.x, u.z, 0x38d9ff, 1.9);
         this.effects.spawnHitPuff(u.x, getTerrainHeight(u.x, u.z) + 0.35, u.z, 0x38d9ff, 6);
+        this.effects.sound.playJetpack();
       }
 
       if (!garrisonOutpost && !isAirborne && !wallBlocking && dist <= meleeDist) {
@@ -3755,7 +3757,7 @@ export class BattleEngine {
       target.rangedThreatZ = u.z;
     }
 
-    this.effects.sound.playBow();
+    this.effects.sound.playSpear();
     this.effects.spawnProjectile({
       kind: 'spear',
       team: u.team,
@@ -4027,7 +4029,7 @@ export class BattleEngine {
 
     this.alertUnitsUnderFire(u.team === 'A' ? 'B' : 'A', aimX, aimZ, u.def.splashRadius + 2.5, u.x, u.z);
     this.effects.spawnHitPuff(sx, sy, sz, 0xffe49a, 6);
-    this.effects.sound.playExplosion();
+    this.effects.sound.playCannon();
 
     this.effects.spawnProjectile({
       kind: 'shell',
@@ -4125,6 +4127,7 @@ export class BattleEngine {
     const hitX = u.x + nx * 2.0;
     const hitZ = u.z + nz * 2.0;
     this.effects.spawnStompWave(hitX, hitZ, 3.6);
+    this.effects.sound.playRoar();
     this.cameraShake = Math.min(1, this.cameraShake + 0.35);
 
     if (targetIsNest) {
@@ -4581,6 +4584,8 @@ export class BattleEngine {
         }
       }
       this.effects.spawnHitPuff(target.x, getTerrainHeight(target.x, target.z) + 1.0, target.z, 0xffd27d, 9);
+      this.effects.sound.playRoar();
+      this.effects.sound.playMeleeHit(true);
       this.cameraShake = Math.min(1, this.cameraShake + 0.32);
       this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} T-Rex Chomp`, 2.6, u.id);
       return;
@@ -4630,6 +4635,7 @@ export class BattleEngine {
     // APE POWERHOUSE GROUND-POUND SMASH!
     if (u.type === 'ape') {
       this.effects.spawnStompWave(u.x + nx * 0.9, u.z + nz * 0.9, u.def.smashRadius);
+      this.effects.sound.playRoar();
       if (targetIsNest) {
         this.damageNest(target, u.def.damage * 1.2, u);
       } else {
@@ -4662,6 +4668,7 @@ export class BattleEngine {
       const baseDmg = isCharge ? u.def.chargeDamage : u.def.damage;
       const mult = u.def.multipliers[target.type] || 1;
       this.damageUnit(target, baseDmg * mult, u, nx, nz, isCharge ? u.def.knockback : u.def.knockback * 0.45);
+      this.effects.sound.playMeleeHit(isCharge);
       this.effects.spawnHitPuff(target.x, getTerrainHeight(target.x, target.z) + 0.9, target.z, 0xffe478, isCharge ? 9 : 4);
       if (isCharge) this.recordDrama(u.x, u.z, `${TEAMS[u.team].label} Unicorn Horn Charge`, 2.5, u.id);
       u.chargeMomentum = 0;
@@ -4683,6 +4690,7 @@ export class BattleEngine {
       const baseDmg = isCatFury ? u.def.furyDamage : u.def.damage;
       const mult = u.def.multipliers[target.type] || 1;
       this.damageUnit(target, baseDmg * mult, u, nx, nz, isCatFury ? u.def.knockback * 1.5 : u.def.knockback);
+      this.effects.sound.playMeleeHit(false);
 
       // Swirling cartoon dust cloud when Cats attack in mass (2+ cats fighting nearby) or in Cornered Fury!
       let nearbyCats = 0;
@@ -4705,6 +4713,7 @@ export class BattleEngine {
     // Ant, Rat, Roman Legion melee strike
     const mult = u.def.multipliers[target.type] || 1;
     this.damageUnit(target, u.def.damage * mult, u, nx, nz, u.def.knockback);
+    this.effects.sound.playMeleeHit(u.type === 'roman' || u.type === 'unicorn');
   }
 
   damageUnit(target, amount, attacker, dirX, dirZ, knockback, opts = {}) {
@@ -4816,6 +4825,7 @@ export class BattleEngine {
    */
   detonateFuelTank(u, attacker, radius = 3.2, baseDmg = 30) {
     this.effects.spawnExplosion(u.x, u.z, radius, false);
+    this.effects.sound.playExplosion(true);
     this.cameraShake = Math.min(1, this.cameraShake + 0.42);
 
     // Extra fiery napalm sparks!

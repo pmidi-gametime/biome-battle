@@ -46,10 +46,12 @@ export class UIController {
     this.category = 'all';
     this.tool = 'paint'; // 'paint' | 'erase'
     this.muted = false;
+    this.musicEnabled = true;
 
     this.el = {
       canvas: document.getElementById('game-canvas'),
       btnMute: document.getElementById('btn-mute'),
+      btnMusic: document.getElementById('btn-music'),
       setupBalanceHud: document.getElementById('setup-balance-hud'),
       setupToolbar: document.getElementById('setup-toolbar'),
       countPillA: document.getElementById('count-pill-a'),
@@ -271,8 +273,18 @@ export class UIController {
     this.el.btnMute.addEventListener('click', () => {
       this.muted = !this.muted;
       this.el.btnMute.textContent = this.muted ? '🔇' : '🔊';
+      this.el.btnMute.classList.toggle('is-off', this.muted);
       this.cb.onToggleMute(this.muted);
     });
+
+    if (this.el.btnMusic) {
+      this.el.btnMusic.addEventListener('click', () => {
+        this.musicEnabled = !this.musicEnabled;
+        this.el.btnMusic.classList.toggle('is-off', !this.musicEnabled);
+        this.el.btnMusic.title = this.musicEnabled ? 'Music: On (click to mute)' : 'Music: Off (click to play)';
+        if (this.cb.onToggleMusic) this.cb.onToggleMusic(this.musicEnabled);
+      });
+    }
 
     this.el.btnPresets.addEventListener('click', (e) => {
       e.stopPropagation();
